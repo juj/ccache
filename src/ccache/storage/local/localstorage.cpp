@@ -466,7 +466,12 @@ LocalStorage::LocalStorage(const Config& config)
 void
 LocalStorage::finalize()
 {
-  if (m_config.stats() && !m_counter_updates.all_zero()) {
+  if (m_pending_entry) {
+    finalize_pending_entry(m_counter_updates);
+    if (m_exceeded_share_of_max_size) {
+      perform_automatic_cleanup();
+    }
+  } else if (m_config.stats() && !m_counter_updates.all_zero()) {
     // Pseudo-randomly choose one of the stats files in the 256 level 2
     // directories.
     const auto bucket = getpid() % 256;
@@ -480,24 +485,18 @@ LocalStorage::finalize()
     l2_stats_file.update([&](auto& cs) {
       cs.increment(m_counter_updates);
 
-      if (m_stored_data) {
-        // Ccache 4.8-4.8.2 erroneously stored files/size counters for raw files
-        // in L2, so move them to L1 to make the cleanup algorithm aware.
-        l2_files_in_cache = cs.get(Statistic::files_in_cache);
-        l2_cache_size_kibibyte = cs.get(Statistic::cache_size_kibibyte);
-        cs.set(Statistic::files_in_cache, 0);
-        cs.set(Statistic::cache_size_kibibyte, 0);
-      }
+      // Ccache 4.8-4.8.2 erroneously stored files/size counters for raw files in
+      // L2, so move them to L1 to make the cleanup algorithm aware.
+      l2_files_in_cache = cs.get(Statistic::files_in_cache);
+      l2_cache_size_kibibyte = cs.get(Statistic::cache_size_kibibyte);
+      cs.set(Statistic::files_in_cache, 0);
+      cs.set(Statistic::cache_size_kibibyte, 0);
     });
 
-    if (m_stored_data) {
-      // See comment about ccache 4.8-4.8.2 above.
-      if (l2_files_in_cache > 0 || l2_cache_size_kibibyte > 0) {
-        increment_files_and_size_counters(
-          l1_index, l2_index, l2_files_in_cache, l2_cache_size_kibibyte);
-      }
-
-      perform_automatic_cleanup();
+    // See comment about ccache 4.8-4.8.2 above.
+    if (l2_files_in_cache > 0 || l2_cache_size_kibibyte > 0) {
+      increment_files_and_size_counters(
+        l1_index, l2_index, l2_files_in_cache, l2_cache_size_kibibyte);
     }
   }
 
@@ -577,7 +576,6 @@ LocalStorage::put(const Hash::Digest& key,
   LOG("Stored {} in local storage ({})",
       util::format_base16(key),
       cache_file.path);
-  m_stored_data = true;
 
   if (!m_config.stats()) {
     return;
@@ -590,19 +588,13 @@ LocalStorage::put(const Hash::Digest& key,
     return;
   }
 
-  int64_t files_change = cache_file.dir_entry.exists() ? 0 : 1;
-  int64_t size_change_kibibyte =
-    kibibyte_size_diff(cache_file.dir_entry, new_dir_entry);
-  auto counters =
-    increment_files_and_size_counters(key, files_change, size_change_kibibyte);
+  finalize_pending_entry();
+  m_pending_entry = {key,
+                     cache_file.path,
+                     cache_file.dir_entry.exists() ? 0 : 1,
+                     kibibyte_size_diff(cache_file.dir_entry, new_dir_entry)};
 
   l2_content_lock.release();
-
-  if (!counters) {
-    return;
-  }
-
-  move_to_wanted_cache_level(*counters, key, cache_file.path);
 
   // Make sure we have a CACHEDIR.TAG in the cache part of cache_dir. This can
   // be done almost anywhere, but we might as well do it near the end as we save
@@ -1176,11 +1168,44 @@ LocalStorage::recount_level_1_dir(util::LongLivedLockFileManager& lock_manager,
   set_counters(get_stats_file(l1_index), level_1_counters);
 }
 
+void
+LocalStorage::finalize_pending_entry(const StatisticsCounters& other_updates)
+{
+  if (!m_pending_entry) {
+    return;
+  }
+  const auto entry = *std::exchange(m_pending_entry, std::nullopt);
+  const auto counters =
+    increment_files_and_size_counters(entry.key[0] >> 4,
+                                      entry.key[0] & 0xF,
+                                      entry.files_change,
+                                      entry.size_change_kibibyte,
+                                      other_updates);
+  if (!counters) {
+    return;
+  }
+
+  // If the cache is too large then at least one of the 16 level 1 directories
+  // is larger than 1/16 of the maximum size. The keys are evenly distributed, so
+  // some process will soon store something in that directory. Therefore there is
+  // no need to look at the other directories if this one is small.
+  const uint64_t files = counters->get(Statistic::files_in_cache);
+  const uint64_t size = 1024 * counters->get(Statistic::cache_size_kibibyte);
+  if ((m_config.max_files() > 0 && files > m_config.max_files() / 16)
+      || (m_config.max_size() > 0 && size > m_config.max_size() / 16)) {
+    m_exceeded_share_of_max_size = true;
+  }
+
+  move_to_wanted_cache_level(*counters, entry.key, entry.path);
+}
+
 std::optional<core::StatisticsCounters>
-LocalStorage::increment_files_and_size_counters(uint8_t l1_index,
-                                                uint8_t l2_index,
-                                                int64_t files,
-                                                int64_t size_kibibyte)
+LocalStorage::increment_files_and_size_counters(
+  uint8_t l1_index,
+  uint8_t l2_index,
+  int64_t files,
+  int64_t size_kibibyte,
+  const StatisticsCounters& other_updates)
 {
   const auto level_1_stats_file = get_stats_file(l1_index);
   return level_1_stats_file.update([&](auto& cs) {
@@ -1192,6 +1217,8 @@ LocalStorage::increment_files_and_size_counters(uint8_t l1_index,
     cs.increment_offsetted(Statistic::subdir_files_base, l2_index, files);
     cs.increment_offsetted(
       Statistic::subdir_size_kibibyte_base, l2_index, size_kibibyte);
+
+    cs.increment(other_updates);
   });
 }
 

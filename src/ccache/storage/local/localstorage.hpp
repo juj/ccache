@@ -144,7 +144,22 @@ private:
     std::filesystem::path dest_path;
   };
   std::vector<AddedRawFile> m_added_raw_files;
-  bool m_stored_data = false;
+
+  // A stored entry which isn't yet part of the statistics. This makes it
+  // possible to update statistics files fewer times, since `m_counter_updates`
+  // can be written together with it.
+  struct PendingEntry
+  {
+    Hash::Digest key;
+    std::filesystem::path path;
+    int64_t files_change;
+    int64_t size_change_kibibyte;
+  };
+  std::optional<PendingEntry> m_pending_entry;
+
+  // Whether a level 1 directory that an entry was stored in is larger than its
+  // share of the maximum cache size.
+  bool m_exceeded_share_of_max_size = false;
 
   struct LookUpCacheFileResult
   {
@@ -169,8 +184,17 @@ private:
   void recount_level_1_dir(util::LongLivedLockFileManager& lock_manager,
                            uint8_t l1_index);
 
+  // Update statistics for `m_pending_entry`, if any, and also with
+  // `other_updates`.
+  void
+  finalize_pending_entry(const core::StatisticsCounters& other_updates = {});
+
   std::optional<core::StatisticsCounters> increment_files_and_size_counters(
-    uint8_t l1_index, uint8_t l2_index, int64_t files, int64_t size_kibibyte);
+    uint8_t l1_index,
+    uint8_t l2_index,
+    int64_t files,
+    int64_t size_kibibyte,
+    const core::StatisticsCounters& other_updates = {});
   std::optional<core::StatisticsCounters> increment_files_and_size_counters(
     const Hash::Digest& key, int64_t files, int64_t size_kibibyte);
 
