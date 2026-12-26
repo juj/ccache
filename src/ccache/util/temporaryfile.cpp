@@ -47,7 +47,10 @@ TemporaryFile::TemporaryFile(Fd&& fd_, const fs::path& path_)
 tl::expected<TemporaryFile, std::string>
 TemporaryFile::create(const fs::path& path_prefix, std::string_view suffix)
 {
-  if (path_prefix.has_parent_path()) {
+  // Check if the directory exists first since that is faster than
+  // create_directories, which looks at each path component.
+  if (path_prefix.has_parent_path()
+      && !fs::is_directory(path_prefix.parent_path())) {
     if (auto ret = fs::create_directories(path_prefix.parent_path()); !ret) {
       return tl::unexpected(ret.error().message());
     }

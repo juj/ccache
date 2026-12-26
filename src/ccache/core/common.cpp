@@ -368,6 +368,10 @@ namespace core {
 void
 ensure_dir_exists(const fs::path& dir)
 {
+  if (fs::is_directory(dir)) {
+    // Faster than create_directories, which looks at each path component.
+    return;
+  }
   if (auto result = fs::create_directories(dir); !result) {
     throw core::Fatal(
       FMT("Failed to create directory {}: {}", dir, result.error().message()));
