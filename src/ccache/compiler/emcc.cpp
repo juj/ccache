@@ -724,7 +724,10 @@ do_hash_emcc_toolchain(const Context& ctx, HashRecorder& hash)
   if (llvm_root->empty()) {
     clang = find_executable_in_path(clang_name, util::getenv_path_list("PATH"));
   } else {
-    clang = util::add_exe_suffix(fs::path(*llvm_root) / clang_name);
+    clang = fs::path(*llvm_root) / clang_name;
+#ifdef _WIN32
+    clang = util::add_exe_suffix(clang);
+#endif
   }
 
   const fs::path files[] = {
