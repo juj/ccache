@@ -29,6 +29,7 @@
 
 #include <doctest/doctest.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -94,12 +95,72 @@ TEST_CASE("compiler::extract_emcc_launcher")
   }
 }
 
+TEST_CASE("compiler::read_emcc_response_file")
+{
+  TestContext test_context;
+
+  const auto check = [](const std::string& filename,
+                        const std::string& content,
+                        const std::optional<Args>& expected) {
+    CAPTURE(filename);
+    CAPTURE(content);
+    REQUIRE(util::write_file(filename, content));
+    CHECK(compiler::read_emcc_response_file(filename) == expected);
+  };
+  const Args args{"-c", "\xc3\xa4 b.c"};
+  const std::string content = "-c '\xc3\xa4 b.c'";
+  check("a.rsp", content, args);
+  check("rsp", content, args);
+  check("a.rsp.utf-8", content, args);
+  check("a.rsp", "\xef\xbb\xbf" + content, args);
+  // 1 to 4 bytes per character.
+  check("a.rsp",
+        "a\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80",
+        Args{"a\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80"});
+
+  check("a.rsp.cp437", "-c", std::nullopt);
+  check("a.rsp.UTF-16", "-c", std::nullopt);
+  for (const char* invalid : {"\x84.c",
+                              "a\xc3",
+                              "\xc3.c",
+                              "\xc0\x80",
+                              "\xe0\x80\x80",
+                              "\xed\xa0\x80",
+                              "\xf4\x90\x80\x80",
+                              "\xf8\x80\x80\x80"}) {
+    check("a.rsp", invalid, std::nullopt);
+  }
+  CHECK(!compiler::read_emcc_response_file("missing.rsp"));
+}
+
+TEST_CASE("compiler::prepare_emcc_compilation")
+{
+  const auto check = [](const std::string& command,
+                        const std::string& expected) {
+    CAPTURE(command);
+    TestContext test_context;
+    Context ctx;
+    ctx.orig_args = Args::from_string(command);
+    util::setenv("EMCC_CFLAGS", "-a 'b c'");
+    CHECK(compiler::prepare_emcc_compilation(ctx));
+    util::unsetenv("EMCC_CFLAGS");
+    CHECK(ctx.orig_args.to_string() == expected);
+  };
+  check("emcc -c a.c", "emcc -c a.c -a b c");
+  // emcc ignores the variable in this case.
+  check("emcc -v", "emcc -v");
+}
+
 TEST_CASE("compiler::split_emcc_batch")
 {
   TestContext test_context;
 
   REQUIRE(util::write_file("x.o", ""));
   REQUIRE(util::write_file("args.rsp", "-c \"a b.c\" c.cpp"));
+  REQUIRE(util::write_file("nested.rsp", "@args.rsp"));
+  REQUIRE(util::write_file("cycle_a.rsp", "@cycle_b.rsp"));
+  REQUIRE(util::write_file("cycle_b.rsp", "@cycle_a.rsp"));
+  REQUIRE(util::write_file("cp437.rsp", "-c \x84.c b.c"));
 
   const auto check = [](const std::string& command,
                         const std::string& expected_args,
@@ -119,6 +180,7 @@ TEST_CASE("compiler::split_emcc_batch")
         "-c -mthread-model single",
         {"a.c", "b.c"});
   check("-g @args.rsp", "-g -c", {"a b.c", "c.cpp"});
+  check("-g @nested.rsp", "-g -c", {"a b.c", "c.cpp"});
 
   for (const char* command : {
          "a.c b.c",
@@ -133,6 +195,8 @@ TEST_CASE("compiler::split_emcc_batch")
          "-c a.c b.c -save-temps",
          "-c -- a.c b.c",
          "-c @missing.rsp a.c b.c",
+         "-c @cycle_a.rsp a.c b.c",
+         "@cp437.rsp",
          "-E a.c b.c",
          "-S a.c b.c",
        }) {

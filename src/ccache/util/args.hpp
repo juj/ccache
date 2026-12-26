@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <deque>
 #include <filesystem>
 #include <initializer_list>
@@ -36,6 +37,10 @@ public:
     posix,   // '\'' and '"' quote, '\\' escapes any character
     windows, // '"' quotes, '\\' escapes only '"' and '\\'
   };
+
+  // Give up after expanding this many response files on one command line, since
+  // they may include each other in a cycle.
+  static constexpr size_t k_max_response_files = 100;
 
   Args() = default;
   Args(std::initializer_list<std::string>) noexcept;

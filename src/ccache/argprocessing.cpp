@@ -79,6 +79,8 @@ public:
   std::optional<std::string> found_c_opt;
   std::optional<std::string> found_dc_opt;
   bool found_S_opt = false;
+  bool found_emit_llvm_opt = false;
+  size_t response_file_count = 0;
   bool found_analyze_opt = false;
   bool found_pch = false;
   bool found_fpch_preprocess = false;
@@ -757,8 +759,16 @@ process_option_arg(const Context& ctx,
     if (argpath[-1] == '-') {
       ++argpath;
     }
-    auto file_args =
-      util::Args::from_response_file(argpath, config.response_file_format());
+    // Response files may include each other in a cycle. Let the compiler deal
+    // with that.
+    if (++state.response_file_count > util::Args::k_max_response_files) {
+      LOG("Too many response files: {}", args[i]);
+      return Statistic::bad_compiler_arguments;
+    }
+    auto file_args = config.compiler_type() == CompilerType::emcc
+                       ? compiler::read_emcc_response_file(argpath)
+                       : util::Args::from_response_file(
+                           argpath, config.response_file_format());
     if (!file_args) {
       LOG("Couldn't read arg file {}", argpath);
       return Statistic::bad_compiler_arguments;
@@ -1064,6 +1074,13 @@ process_option_arg(const Context& ctx,
   if (arg == "-S") {
     state.add_common_arg(args[i]);
     state.found_S_opt = true;
+    return Statistic::none;
+  }
+
+  // -emit-llvm changes the default extension too.
+  if (arg == "-emit-llvm") {
+    state.add_common_arg(args[i]);
+    state.found_emit_llvm_opt = true;
     return Statistic::none;
   }
 
@@ -2104,7 +2121,9 @@ try {
     if (state.found_analyze_opt) {
       extension = ".plist";
     } else if (state.found_S_opt) {
-      extension = ".s";
+      extension = state.found_emit_llvm_opt ? ".ll" : ".s";
+    } else if (state.found_emit_llvm_opt) {
+      extension = ".bc";
     } else {
       extension = get_default_object_file_extension(ctx.config);
     }

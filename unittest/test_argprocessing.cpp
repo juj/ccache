@@ -187,6 +187,42 @@ TEST_CASE("response file syntax is not recognized in option arguments")
   CHECK(ctx.args_info.output_obj == "@foo");
 }
 
+TEST_CASE("response files that include each other in a cycle")
+{
+  TestContext test_context;
+  REQUIRE(util::write_file("foo.c", ""));
+  REQUIRE(util::write_file("a.rsp", "-DA @b.rsp"));
+  REQUIRE(util::write_file("b.rsp", "@a.rsp @a.rsp"));
+
+  for (const auto type : {CompilerType::gcc, CompilerType::emcc}) {
+    Context ctx;
+    ctx.config.set_compiler_type(type);
+    ctx.orig_args = Args::from_string("cc -c foo.c @a.rsp");
+    const auto result = process_args(ctx);
+    REQUIRE(!result);
+    CHECK(result.error() == Statistic::bad_compiler_arguments);
+  }
+}
+
+TEST_CASE("-emit-llvm changes the default extension")
+{
+  TestContext test_context;
+  REQUIRE(util::write_file("foo.c", ""));
+
+  const auto check = [](const std::string& args, const std::string& expected) {
+    CAPTURE(args);
+    Context ctx;
+    ctx.config.set_compiler_type(CompilerType::clang);
+    ctx.orig_args = Args::from_string("clang foo.c " + args);
+    CHECK(process_args(ctx));
+    CHECK(ctx.args_info.output_obj == expected);
+  };
+  check("-S", "foo.s");
+  check("-S -emit-llvm", "foo.ll");
+  check("-emit-llvm -c", "foo.bc");
+  check("-c -emit-llvm -o bar.o", "bar.o");
+}
+
 TEST_CASE("sysroot_should_be_rewritten_if_basedir_is_used")
 {
   TestContext test_context;

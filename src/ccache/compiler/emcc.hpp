@@ -52,6 +52,11 @@ bool is_emcc_name(const std::filesystem::path& path);
 // return that part. Otherwise return an empty list.
 util::Args extract_emcc_launcher(util::Args& args);
 
+// Read a response file like emcc does. Returns std::nullopt if the file can't
+// be read or if it is not in UTF-8.
+std::optional<util::Args>
+read_emcc_response_file(const std::string& filename);
+
 struct EmccBatch
 {
   // The complete command without the source files.

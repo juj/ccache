@@ -278,6 +278,37 @@ hash_source_files(const Context& ctx,
   return {};
 }
 
+bool
+is_valid_utf8(std::string_view text)
+{
+  for (size_t i = 0; i < text.size();) {
+    const auto byte = static_cast<uint8_t>(text[i]);
+    const size_t length = byte < 0x80                    ? 1
+                          : byte >= 0xc2 && byte <= 0xdf ? 2
+                          : byte >= 0xe0 && byte <= 0xef ? 3
+                          : byte >= 0xf0 && byte <= 0xf4 ? 4
+                                                         : 0;
+    if (length == 0 || length > text.size() - i) {
+      return false;
+    }
+    for (size_t j = 1; j < length; ++j) {
+      if ((static_cast<uint8_t>(text[i + j]) & 0xc0) != 0x80) {
+        return false;
+      }
+    }
+    if (length > 2) {
+      // Exclude overlong encodings, surrogates and values above U+10FFFF.
+      const auto next = static_cast<uint8_t>(text[i + 1]);
+      if ((byte == 0xe0 && next < 0xa0) || (byte == 0xed && next > 0x9f)
+          || (byte == 0xf0 && next < 0x90) || (byte == 0xf4 && next > 0x8f)) {
+        return false;
+      }
+    }
+    i += length;
+  }
+  return true;
+}
+
 } // namespace
 
 struct EmccToolchain
@@ -328,6 +359,45 @@ extract_emcc_launcher(util::Args& args)
   return launcher;
 }
 
+std::optional<util::Args>
+read_emcc_response_file(const std::string& filename)
+{
+  // Use the same rules as expand_response_file() in Emscripten's
+  // tools/response_file.py: the last part of the filename may be the name of an
+  // encoding. Only UTF-8 is supported here.
+  const std::string_view basename =
+    std::string_view(filename).substr(filename.find_last_of("/\\") + 1);
+  if (const auto dot = basename.rfind('.'); dot != std::string_view::npos) {
+    const std::string suffix = util::to_lowercase(basename.substr(dot + 1));
+    if (suffix != "utf-8" && suffix != "utf8"
+        && (suffix.starts_with("utf") || suffix.starts_with("cp")
+            || suffix.starts_with("iso") || suffix == "ascii"
+            || suffix == "latin-1")) {
+      LOG("Unsupported encoding of response file {}", filename);
+      return std::nullopt;
+    }
+  }
+
+  const auto content = util::read_file<std::string>(filename);
+  if (!content) {
+    LOG("Failed to read response file {}: {}",
+        filename,
+        content.error().message);
+    return std::nullopt;
+  }
+  std::string_view text = *content;
+  if (text.starts_with("\xef\xbb\xbf")) {
+    text.remove_prefix(3);
+  }
+  // Otherwise emcc uses the encoding of the system.
+  if (!is_valid_utf8(text)) {
+    LOG("Response file {} is not in UTF-8", filename);
+    return std::nullopt;
+  }
+  return util::Args::parse_response_file_content(
+    std::string(text), util::Args::ResponseFileFormat::posix);
+}
+
 std::optional<EmccBatch>
 split_emcc_batch(const util::Args& args)
 {
@@ -336,15 +406,21 @@ split_emcc_batch(const util::Args& args)
   if (launcher.empty()) {
     return std::nullopt;
   }
-  for (size_t i = 1; i < emcc_args.size(); ++i) {
-    if (emcc_args[i].starts_with('@')) {
-      const auto file_args = util::Args::from_response_file(
-        emcc_args[i].substr(1), util::Args::ResponseFileFormat::posix);
-      if (!file_args) {
-        return std::nullopt;
-      }
-      emcc_args.replace(i, *file_args);
+  size_t response_file_count = 0;
+  for (size_t i = 1; i < emcc_args.size();) {
+    if (!emcc_args[i].starts_with('@')) {
+      ++i;
+      continue;
     }
+    // Response files may include other response files, also in a cycle.
+    if (++response_file_count > util::Args::k_max_response_files) {
+      return std::nullopt;
+    }
+    const auto file_args = read_emcc_response_file(emcc_args[i].substr(1));
+    if (!file_args) {
+      return std::nullopt;
+    }
+    emcc_args.replace(i, *file_args);
   }
 
   EmccBatch batch;
@@ -499,8 +575,10 @@ prepare_emcc_compilation(Context& ctx)
   }
 
   // emcc appends the contents of this variable to the command line. Do the same,
-  // so that the options are processed like any others.
-  if (const char* cflags = getenv("EMCC_CFLAGS")) {
+  // so that the options are processed like any others. emcc ignores the
+  // variable if -v is the only option.
+  const bool only_v = ctx.orig_args.size() == 2 && ctx.orig_args[1] == "-v";
+  if (const char* cflags = getenv("EMCC_CFLAGS"); cflags && !only_v) {
     ctx.orig_args.push_back(util::Args::parse_response_file_content(
       cflags, util::Args::ResponseFileFormat::posix));
     util::unsetenv("EMCC_CFLAGS");
