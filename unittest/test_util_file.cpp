@@ -275,7 +275,9 @@ TEST_CASE("util::set_timestamps")
 
   util::set_timestamps("test", mtime);
 
-  CHECK(DirEntry("test").mtime() == mtime);
+  // The extra parentheses keep doctest from formatting the time points, which
+  // needs std::to_chars for floating point (unavailable before macOS 13.3).
+  CHECK((DirEntry("test").mtime() == mtime));
 }
 
 TEST_CASE("util::traverse_directory")
