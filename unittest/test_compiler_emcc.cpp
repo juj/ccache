@@ -25,10 +25,12 @@
 #include <ccache/util/environment.hpp>
 #include <ccache/util/file.hpp>
 #include <ccache/util/filesystem.hpp>
+#include <ccache/util/format.hpp>
 
 #include <doctest/doctest.h>
 
 #include <string>
+#include <vector>
 
 namespace fs = util::filesystem;
 
@@ -90,6 +92,56 @@ TEST_CASE("compiler::extract_emcc_launcher")
       CHECK(args == Args::from_string(command));
     }
   }
+}
+
+TEST_CASE("compiler::split_emcc_batch")
+{
+  TestContext test_context;
+
+  REQUIRE(util::write_file("x.o", ""));
+  REQUIRE(util::write_file("args.rsp", "-c \"a b.c\" c.cpp"));
+
+  const auto check = [](const std::string& command,
+                        const std::string& expected_args,
+                        const std::vector<std::string>& expected_files) {
+    CAPTURE(command);
+    const auto batch = compiler::split_emcc_batch(
+      Args::from_string("python -E /x/emcc.py " + command));
+    REQUIRE(batch);
+    CHECK(batch->args
+          == Args::from_string("python -E /x/emcc.py " + expected_args));
+    CHECK(batch->source_files == expected_files);
+  };
+  check("-c a.c b.c", "-c", {"a.c", "b.c"});
+  check("a.S -c -O2 d/b.cc c.cxx", "-c -O2", {"a.S", "d/b.cc", "c.cxx"});
+  check("-c -include x.c a.c b.c", "-c -include x.c", {"a.c", "b.c"});
+  check("-c -mthread-model single a.c b.c",
+        "-c -mthread-model single",
+        {"a.c", "b.c"});
+  check("-g @args.rsp", "-g -c", {"a b.c", "c.cpp"});
+
+  for (const char* command : {
+         "a.c b.c",
+         "-c a.c",
+         "-c a.c -o b.c",
+         "-c a.c b.c -oc.o",
+         "-c a.c b.c -MD",
+         "-c -x c++ a.c b.c",
+         "-c a.c b.c x.o",
+         "-c a.c b.s",
+         "-c a.c d/A.cpp",
+         "-c a.c b.c -save-temps",
+         "-c -- a.c b.c",
+         "-c @missing.rsp a.c b.c",
+         "-E a.c b.c",
+         "-S a.c b.c",
+       }) {
+    CAPTURE(command);
+    CHECK(!compiler::split_emcc_batch(
+      Args::from_string(FMT("python /x/emcc.py {}", command))));
+  }
+  CHECK(
+    !compiler::split_emcc_batch(Args::from_string("/x/emcc.py -c a.c b.c")));
 }
 
 TEST_CASE("compiler::get_emscripten_config_value")

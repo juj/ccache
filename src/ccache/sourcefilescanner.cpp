@@ -52,8 +52,8 @@ const size_t k_min_files_per_thread = 8;
 
 const uint64_t k_max_file_size = 64 * 1024 * 1024;
 
-// Everything that identifies the content of a file. NTFS updates the change time
-// whenever the content or the metadata of the file changes, and unlike the
+// Everything that identifies the content of a file. NTFS updates the change
+// time whenever the content or the metadata of the file changes, and unlike the
 // modification time it isn't normally possible to set it to another value.
 struct FileIdentity
 {
@@ -208,7 +208,6 @@ public:
     Hash::Digest digest;
     std::underlying_type_t<SourceCodeScan> scan_result;
     uint64_t checksum;
-
   };
   static_assert(sizeof(Entry) == 80); // No padding.
 
@@ -263,15 +262,13 @@ SourceFileScanner::PersistentCache::PersistentCache(
                        nullptr);
   };
   HANDLE file = open_file();
-  if (file == INVALID_HANDLE_VALUE
-      && GetLastError() == ERROR_PATH_NOT_FOUND) {
+  if (file == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PATH_NOT_FOUND) {
     std::ignore = fs::create_directories(path.parent_path());
     file = open_file();
   }
   if (file == INVALID_HANDLE_VALUE) {
-    LOG("Failed to open {}: {}",
-        path,
-        util::win32_error_message(GetLastError()));
+    LOG(
+      "Failed to open {}: {}", path, util::win32_error_message(GetLastError()));
     return;
   }
   DEFER(CloseHandle(file));
@@ -280,14 +277,16 @@ SourceFileScanner::PersistentCache::PersistentCache(
   HANDLE mapping = CreateFileMappingA(
     file, nullptr, PAGE_READWRITE, 0, static_cast<DWORD>(k_file_size), nullptr);
   if (!mapping) {
-    LOG("Failed to map {}: {}", path, util::win32_error_message(GetLastError()));
+    LOG(
+      "Failed to map {}: {}", path, util::win32_error_message(GetLastError()));
     return;
   }
   DEFER(CloseHandle(mapping));
   m_entries = static_cast<Entry*>(
     MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, k_file_size));
   if (!m_entries) {
-    LOG("Failed to map {}: {}", path, util::win32_error_message(GetLastError()));
+    LOG(
+      "Failed to map {}: {}", path, util::win32_error_message(GetLastError()));
   }
 }
 
@@ -435,9 +434,9 @@ list_directory(const std::string& directory, const Function& function)
         for (size_t i = 0; i < info.FileNameLength / sizeof(WCHAR); ++i) {
           const WCHAR ch = info.FileName[i];
           // The name of a wanted file has only ASCII characters.
-          name += ch < 0x80 ? static_cast<char>(
-                                util::to_lower(static_cast<char>(ch)))
-                            : '?';
+          name += ch < 0x80
+                    ? static_cast<char>(util::to_lower(static_cast<char>(ch)))
+                    : '?';
         }
         FileIdentity identity;
         identity.volume = directory_info.dwVolumeSerialNumber;
@@ -468,7 +467,9 @@ SourceFileScanner::enable_persistent_cache(
   const std::filesystem::path& cache_directory,
   const std::vector<std::filesystem::path>& directories)
 {
-  // See the comment at PersistentCache::k_bucket_count.
+  if (m_persistent_cache) {
+    return;
+  }
   m_persistent_cache = std::make_unique<PersistentCache>(
     fs::path(cache_directory) / "header-hashes.v1", directories);
 }

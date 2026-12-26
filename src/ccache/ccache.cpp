@@ -421,7 +421,7 @@ remember_include_file(Context& ctx,
   }
 
   // Only regular files have been scanned.
-  if (!ctx.source_file_scanner.find(path_str)) {
+  if (!ctx.source_file_scanner->find(path_str)) {
 #ifdef _WIN32
     {
       // stat fails on directories on win32.
@@ -538,7 +538,7 @@ scan_include_files(Context& ctx, const std::vector<fs::path>& paths)
       paths_to_scan.push_back(util::pstr(path));
     }
   }
-  ctx.source_file_scanner.scan(paths_to_scan);
+  ctx.source_file_scanner->scan(paths_to_scan);
 }
 
 // Check and hash a precompiled header file if it's included and not being
@@ -833,24 +833,28 @@ process_preprocessed_file(Context& ctx, Hash& hash, const fs::path& path)
 // Extract the used includes from the dependency file. Note that we cannot
 // distinguish system headers from other includes here.
 static tl::expected<Hash::Digest, Failure>
-result_key_from_depfile(Context& ctx, Hash& hash)
+result_key_from_depfile(Context& ctx,
+                        Hash& hash,
+                        std::optional<std::string> content)
 {
   // Ensure the result hash always differs from the manifest hash to avoid
   // storage key collisions when the dependency file is empty.
   hash.hash_delimiter("result");
 
-  const auto file_content =
-    util::read_file<std::string>(ctx.args_info.output_dep);
-  if (!file_content) {
-    LOG("Failed to read dependency file {}: {}",
-        ctx.args_info.output_dep,
-        file_content.error().message);
-    return tl::unexpected(Statistic::bad_input_file);
+  if (!content) {
+    auto file_content = util::read_file<std::string>(ctx.args_info.output_dep);
+    if (!file_content) {
+      LOG("Failed to read dependency file {}: {}",
+          ctx.args_info.output_dep,
+          file_content.error().message);
+      return tl::unexpected(Statistic::bad_input_file);
+    }
+    content = std::move(*file_content);
   }
 
   std::vector<fs::path> paths;
   bool seen_colon = false;
-  for (std::string_view token : depfile::tokenize(*file_content)) {
+  for (std::string_view token : depfile::tokenize(*content)) {
     if (token.empty()) {
       seen_colon = false;
       continue;
@@ -906,6 +910,9 @@ struct DoExecuteResult
   int exit_status;
   util::Bytes stdout_data;
   util::Bytes stderr_data;
+
+  // Set if the content of the dependency file is not in args_info.output_dep.
+  std::optional<std::string> dependencies = std::nullopt;
 };
 
 // Extract the used includes from /showIncludes (or clang-cl's
@@ -956,7 +963,7 @@ do_execute(Context& ctx, util::Args& args, const bool capture_stdout = true)
   }
 
   // Files may be modified while the command runs.
-  ctx.source_file_scanner.clear();
+  ctx.source_file_scanner->clear();
 
 #ifdef _WIN32
   // Use pipes instead of temporary files, whose creation and removal is slow.
@@ -1074,7 +1081,7 @@ update_manifest(Context& ctx,
 
   const bool added = ctx.manifest.add_result(
     result_key, ctx.included_files, [&](const std::string& path) {
-      if (const auto* scanned = ctx.source_file_scanner.find(path)) {
+      if (const auto* scanned = ctx.source_file_scanner->find(path)) {
         const bool cache_time =
           save_timestamp
           && ctx.time_of_invocation > std::max(scanned->mtime, scanned->ctime);
@@ -1378,7 +1385,7 @@ source_file_is_too_new(const Context& ctx, const fs::path& path)
 
   util::TimePoint mtime;
   util::TimePoint ctime;
-  if (const auto* scanned = ctx.source_file_scanner.find(util::pstr(path))) {
+  if (const auto* scanned = ctx.source_file_scanner->find(util::pstr(path))) {
     mtime = scanned->mtime;
     ctime = scanned->ctime;
   } else {
@@ -1409,6 +1416,12 @@ source_file_is_too_new(const Context& ctx, const fs::path& path)
 
   return false;
 }
+
+static tl::expected<std::optional<Hash::Digest>, Failure>
+process_compilation_result(Context& ctx,
+                           DoExecuteResult&& result,
+                           std::optional<Hash::Digest> result_key,
+                           Hash* depend_mode_hash);
 
 // Run the real compiler and put the result in cache. Returns the result key
 // if the result was handed to storage.
@@ -1456,16 +1469,15 @@ to_cache(Context& ctx,
 
   if (ctx.auto_depend_mode
       && ctx.config.compiler_type() == CompilerType::emcc) {
-    // Let the compiler create the file, since creating it here as well would take
-    // additional time. The name is unique since process IDs are not reused that
-    // quickly.
+    // Let the compiler create the file, since creating it here as well would
+    // take additional time. The name is unique since process IDs are not reused
+    // that quickly.
     core::ensure_dir_exists(ctx.config.temporary_dir());
-    const fs::path dep_path =
-      ctx.config.temporary_dir()
-      / FMT("deps{}{}.{}.d",
-            util::TemporaryFile::tmp_file_infix,
-            getpid(),
-            util::nsec_tot(ctx.time_of_invocation));
+    const fs::path dep_path = ctx.config.temporary_dir()
+                              / FMT("deps{}{}.{}.d",
+                                    util::TemporaryFile::tmp_file_infix,
+                                    getpid(),
+                                    util::nsec_tot(ctx.time_of_invocation));
     ctx.register_pending_tmp_file(dep_path);
     ctx.args_info.output_dep = dep_path;
     args.insert(ctx.compiler_launcher.size() + 1,
@@ -1480,32 +1492,43 @@ to_cache(Context& ctx,
   if (!result) {
     return tl::unexpected(result.error());
   }
+  return process_compilation_result(
+    ctx, std::move(*result), result_key, depend_mode_hash);
+}
 
+// Put the result of the real compiler in the cache. Returns the result key if
+// the result was handed to storage.
+static tl::expected<std::optional<Hash::Digest>, Failure>
+process_compilation_result(Context& ctx,
+                           DoExecuteResult&& result,
+                           std::optional<Hash::Digest> result_key,
+                           Hash* depend_mode_hash)
+{
   // Merge stderr from the preprocessor (if any) and stderr from the real
   // compiler.
   if (!ctx.cpp_stderr_data.empty()) {
-    result->stderr_data.insert(result->stderr_data.begin(),
-                               ctx.cpp_stderr_data.begin(),
-                               ctx.cpp_stderr_data.end());
+    result.stderr_data.insert(result.stderr_data.begin(),
+                              ctx.cpp_stderr_data.begin(),
+                              ctx.cpp_stderr_data.end());
   }
 
-  result->stdout_data =
-    rewrite_stdout_from_compiler(ctx, std::move(result->stdout_data));
+  result.stdout_data =
+    rewrite_stdout_from_compiler(ctx, std::move(result.stdout_data));
 
-  if (result->exit_status != 0) {
-    LOG("Compiler gave exit status {}", result->exit_status);
+  if (result.exit_status != 0) {
+    LOG("Compiler gave exit status {}", result.exit_status);
 
     // We can output stderr immediately instead of rerunning the compiler.
     core::send_to_console(
-      ctx, util::to_string_view(result->stderr_data), STDERR_FILENO);
+      ctx, util::to_string_view(result.stderr_data), STDERR_FILENO);
     core::send_to_console(
       ctx,
       util::to_string_view(compiler::strip_includes_from_msvc_show_includes(
-        ctx, std::move(result->stdout_data))),
+        ctx, std::move(result.stdout_data))),
       STDOUT_FILENO);
 
     auto failure = Failure(Statistic::compile_failed);
-    failure.set_exit_code(result->exit_status);
+    failure.set_exit_code(result.exit_status);
     return tl::unexpected(failure);
   }
 
@@ -1514,12 +1537,14 @@ to_cache(Context& ctx,
     if (ctx.args_info.generating_dependencies
         || (ctx.auto_depend_mode
             && ctx.config.compiler_type() == CompilerType::emcc)) {
-      TRY_ASSIGN(result_key, result_key_from_depfile(ctx, *depend_mode_hash));
+      TRY_ASSIGN(result_key,
+                 result_key_from_depfile(
+                   ctx, *depend_mode_hash, std::move(result.dependencies)));
     } else if (ctx.args_info.generating_includes) {
       TRY_ASSIGN(
         result_key,
         result_key_from_includes(
-          ctx, *depend_mode_hash, util::to_string_view(result->stdout_data)));
+          ctx, *depend_mode_hash, util::to_string_view(result.stdout_data)));
     } else {
       ASSERT(false);
     }
@@ -1563,18 +1588,18 @@ to_cache(Context& ctx,
   }
 
   const auto write_status =
-    write_result(ctx, *result_key, result->stdout_data, result->stderr_data);
+    write_result(ctx, *result_key, result.stdout_data, result.stderr_data);
   if (!write_status && !write_status.error().exit_code()) {
     return tl::unexpected(write_status.error());
   }
 
   core::send_to_console(
-    ctx, util::to_string_view(result->stderr_data), STDERR_FILENO);
+    ctx, util::to_string_view(result.stderr_data), STDERR_FILENO);
   // Send stdout after stderr, it makes the output clearer with MSVC.
   core::send_to_console(
     ctx,
     util::to_string_view(compiler::strip_includes_from_msvc_show_includes(
-      ctx, std::move(result->stdout_data))),
+      ctx, std::move(result.stdout_data))),
     STDOUT_FILENO);
 
   if (!write_status) {
@@ -3069,8 +3094,18 @@ struct CompilationSuccess
   Statistic statistic;
 };
 
+// What is needed to put the result of a compilation in the cache later.
+struct PendingCompilation
+{
+  Hash direct_hash;
+  Hash::Digest manifest_key;
+};
+
+// If `pending` is not null and there is no cached result, set it instead of
+// compiling the file.
 static tl::expected<CompilationSuccess, Failure>
-do_cache_compilation(Context& ctx);
+do_cache_compilation(Context& ctx,
+                     std::optional<PendingCompilation>* pending = nullptr);
 
 static void
 log_result_to_debug_log(const Context& ctx)
@@ -3149,6 +3184,50 @@ split_argv(int argc, const char* const* argv)
   return argv_parts;
 }
 
+static void
+add_result_to_statistics(
+  Context& ctx, const tl::expected<CompilationSuccess, Failure>& result)
+{
+  ctx.storage.local.increment_statistics(
+    result ? core::StatisticsCounters(result->statistic)
+           : result.error().counters());
+  const auto& counters = ctx.storage.local.get_statistics_updates();
+
+  if (counters.get(Statistic::cache_miss) > 0) {
+    if (!ctx.config.remote_only()) {
+      ctx.storage.local.increment_statistic(Statistic::local_storage_miss);
+    }
+    if (!ctx.config.remote_storage().empty()) {
+      ctx.storage.local.increment_statistic(Statistic::remote_storage_miss);
+    }
+  } else if ((counters.get(Statistic::direct_cache_hit) > 0
+              || counters.get(Statistic::preprocessed_cache_hit) > 0)
+             && counters.get(Statistic::remote_storage_hit) > 0
+             && !ctx.config.remote_only()) {
+    ctx.storage.local.increment_statistic(Statistic::local_storage_miss);
+  }
+}
+
+// Store the result of a file that was compiled by `cache_emcc_batch`.
+static tl::expected<CompilationSuccess, Failure>
+store_pending(Context& ctx,
+              PendingCompilation& pending,
+              DoExecuteResult&& compilation_result)
+{
+  TRY_ASSIGN(
+    const auto result_key,
+    process_compilation_result(
+      ctx, std::move(compilation_result), std::nullopt, &pending.direct_hash));
+  if (ctx.config.direct_mode() && result_key) {
+    update_manifest(ctx, pending.manifest_key, *result_key);
+  }
+  return CompilationSuccess{Statistic::cache_miss};
+}
+
+static std::optional<int> cache_emcc_batch(const fs::path& ccache_exe_dir,
+                                           const ArgvParts& argv_parts,
+                                           const char* const* argv);
+
 // The entry point when invoked to cache a compilation.
 static int
 cache_compilation(int argc, const char* const* argv)
@@ -3182,6 +3261,12 @@ cache_compilation(int argc, const char* const* argv)
       ccache_exe_dir = fs::canonical(argv0).value_or(argv0).parent_path();
     }
 
+    if (const auto exit_code =
+          cache_emcc_batch(ccache_exe_dir, argv_parts, argv)) {
+      LOG("=== CCACHE DONE ===");
+      return *exit_code;
+    }
+
     Context ctx(ccache_exe_dir);
     ctx.initialize(std::move(argv_parts.compiler_and_args),
                    argv_parts.config_settings);
@@ -3194,24 +3279,7 @@ cache_compilation(int argc, const char* const* argv)
     initialize(ctx, argv, argv_parts.invoked_as_masquerade);
 
     const auto result = do_cache_compilation(ctx);
-    ctx.storage.local.increment_statistics(
-      result ? core::StatisticsCounters(result->statistic)
-             : result.error().counters());
-    const auto& counters = ctx.storage.local.get_statistics_updates();
-
-    if (counters.get(Statistic::cache_miss) > 0) {
-      if (!ctx.config.remote_only()) {
-        ctx.storage.local.increment_statistic(Statistic::local_storage_miss);
-      }
-      if (!ctx.config.remote_storage().empty()) {
-        ctx.storage.local.increment_statistic(Statistic::remote_storage_miss);
-      }
-    } else if ((counters.get(Statistic::direct_cache_hit) > 0
-                || counters.get(Statistic::preprocessed_cache_hit) > 0)
-               && counters.get(Statistic::remote_storage_hit) > 0
-               && !ctx.config.remote_only()) {
-      ctx.storage.local.increment_statistic(Statistic::local_storage_miss);
-    }
+    add_result_to_statistics(ctx, result);
 
     if (!result) {
       const auto& exit_code = result.error().exit_code();
@@ -3258,8 +3326,251 @@ cache_compilation(int argc, const char* const* argv)
   return EXIT_SUCCESS;
 }
 
+static bool
+only_produces_object_file(const ArgsInfo& args_info)
+{
+  return args_info.expect_output_obj && !args_info.generating_dependencies
+         && !args_info.generating_coverage && !args_info.generating_stackusage
+         && !args_info.generating_callgraphinfo
+         && !args_info.generating_ipa_clones && !args_info.generating_pch
+         && !args_info.seen_split_dwarf && args_info.output_dia.empty()
+         && args_info.output_sd.empty() && args_info.output_al.empty()
+         && args_info.output_sarif.empty();
+}
+
+// Split output that has dependency rules for object files in the current
+// directory, like "a.o: a.c a.h", into the rules by object file, and the rest.
+static std::pair<std::unordered_map<std::string, std::string>, util::Bytes>
+extract_dependency_rules(const util::Bytes& output)
+{
+  std::unordered_map<std::string, std::string> rules;
+  util::Bytes rest;
+  std::string* rule = nullptr; // the rule that continues on the next line
+
+  for (std::string_view line :
+       util::Tokenizer(util::to_string_view(output),
+                       "\n",
+                       util::Tokenizer::Mode::include_empty,
+                       util::Tokenizer::IncludeDelimiter::yes)) {
+    if (!rule) {
+      const size_t pos = line.find(".o: ");
+      if (pos != std::string_view::npos
+          && line.substr(0, pos).find_first_of("/\t")
+               == std::string_view::npos) {
+        rule = &rules[std::string(line.substr(0, pos + 2))];
+      } else {
+        rest.insert(rest.end(), line.data(), line.size());
+        continue;
+      }
+    }
+    while (line.ends_with('\n') || line.ends_with('\r')) {
+      line.remove_suffix(1);
+    }
+    *rule += line;
+    *rule += '\n';
+    if (!line.ends_with('\\')) {
+      rule = nullptr;
+    }
+  }
+  return {std::move(rules), std::move(rest)};
+}
+
+// Compile several source files with one Emscripten command. Look up each file
+// in the cache, run Emscripten once for all files that are not found, and then
+// store their results. This takes a lot less time than running Emscripten, or
+// even ccache, once for each file.
+//
+// Returns the exit code, or std::nullopt if the command should be handled like
+// any other command.
+static std::optional<int>
+cache_emcc_batch(const fs::path& ccache_exe_dir,
+                 const ArgvParts& argv_parts,
+                 const char* const* argv)
+{
+  if (argv_parts.invoked_as_masquerade || getenv("EMCC_CFLAGS")) {
+    return std::nullopt;
+  }
+  const auto batch = compiler::split_emcc_batch(argv_parts.compiler_and_args);
+  if (!batch) {
+    return std::nullopt;
+  }
+
+  Context batch_ctx(ccache_exe_dir);
+  batch_ctx.initialize(util::Args(argv_parts.compiler_and_args),
+                       argv_parts.config_settings);
+  const Config& config = batch_ctx.config;
+  if (config.disable() || !config.direct_mode() || config.read_only()
+      || config.read_only_direct() || config.recache() || config.debug()
+      || config.umask() || !config.compiler().empty()
+      || !config.prefix_command().empty() || getenv("CCACHE_NODEPEND")) {
+    return std::nullopt;
+  }
+  auto signal_handler = std::make_unique<SignalHandler>(batch_ctx);
+  DEFER(finalize_at_exit(batch_ctx));
+  initialize(batch_ctx, argv, false);
+
+  struct File
+  {
+    std::string source_file;
+    std::unique_ptr<Context> ctx;
+    std::optional<PendingCompilation> pending;
+  };
+
+  const auto finish_file =
+    [&](Context& ctx, const tl::expected<CompilationSuccess, Failure>& result) {
+      add_result_to_statistics(ctx, result);
+      log_result_to_debug_log(ctx);
+      log_result_to_stats_log(ctx);
+      batch_ctx.storage.local.take_statistics_updates(ctx.storage.local);
+    };
+
+  // Look up the files.
+  std::vector<File> files_to_store;
+  std::vector<std::string> other_files;
+  for (const auto& source_file : batch->source_files) {
+    const auto stem = fs::path(source_file).stem();
+    File file{source_file, std::make_unique<Context>(ccache_exe_dir), {}};
+    Context& ctx = *file.ctx;
+    util::Args args = batch->args;
+    args.push_back("-o");
+    args.push_back(util::add_extension(stem, ".o"));
+    args.push_back(source_file);
+    ctx.source_file_scanner = batch_ctx.source_file_scanner;
+    ctx.emcc_toolchain = batch_ctx.emcc_toolchain;
+    ctx.initialize(std::move(args), argv_parts.config_settings);
+    initialize(ctx, ctx.orig_args.to_argv().data(), false);
+
+    const auto result = do_cache_compilation(ctx, &file.pending);
+    batch_ctx.emcc_toolchain = ctx.emcc_toolchain;
+
+    if (file.pending) {
+      files_to_store.push_back(std::move(file));
+    } else {
+      finish_file(ctx, result);
+      if (!result) {
+        other_files.push_back(source_file);
+      }
+    }
+  }
+
+  // Compile files, and return the result if it was possible to run the
+  // compiler. If `dependencies` is not null then set it to the dependency rules
+  // by object file.
+  const auto compile =
+    [&](const std::vector<std::string>& source_files,
+        std::unordered_map<std::string, std::string>* dependencies)
+    -> tl::expected<DoExecuteResult, Failure> {
+    util::Args args = batch->args;
+    // The interpreter may have been looked up in PATH.
+    args[0] = batch_ctx.compiler_launcher[0];
+    if (dependencies) {
+      // Get the dependencies of all files via stdout since that is faster than
+      // to create, read and remove a file for each one.
+      args.insert(batch_ctx.compiler_launcher.size() + 1, {"-MD", "-MF", "-"});
+    }
+    for (const auto& source_file : source_files) {
+      args.push_back(source_file);
+    }
+    auto result = do_execute(batch_ctx, args);
+    if (result && dependencies) {
+      std::tie(*dependencies, result->stdout_data) =
+        extract_dependency_rules(result->stdout_data);
+    }
+    if (result && !(dependencies && source_files.size() == 1)) {
+      core::send_to_console(
+        batch_ctx, util::to_string_view(result->stderr_data), STDERR_FILENO);
+      core::send_to_console(
+        batch_ctx, util::to_string_view(result->stdout_data), STDOUT_FILENO);
+    }
+    return result;
+  };
+
+  if (!files_to_store.empty()) {
+    std::vector<std::string> source_files;
+    for (const auto& file : files_to_store) {
+      source_files.push_back(file.source_file);
+      if (config.hard_link()) {
+        // Don't let the compiler write to a file that is shared with the cache.
+        std::ignore = util::remove_nfs_safe(file.ctx->args_info.output_obj,
+                                            util::LogFailure::no);
+      }
+    }
+    LOG("Compiling {} of {} source files",
+        source_files.size(),
+        batch->source_files.size());
+    std::unordered_map<std::string, std::string> dependencies;
+    auto result = compile(source_files, &dependencies);
+
+    const auto store = [&](File& file, DoExecuteResult&& file_result) {
+      const auto it = dependencies.find(depfile::escape_filename(
+        util::pstr(file.ctx->args_info.output_obj).str()));
+      if (file_result.exit_status == 0 && it == dependencies.end()) {
+        LOG("Found no dependencies of {}", file.source_file);
+        // This is empty unless only one file was compiled.
+        core::send_to_console(batch_ctx,
+                              util::to_string_view(file_result.stderr_data),
+                              STDERR_FILENO);
+        core::send_to_console(batch_ctx,
+                              util::to_string_view(file_result.stdout_data),
+                              STDOUT_FILENO);
+        finish_file(*file.ctx, tl::unexpected(Statistic::internal_error));
+        return;
+      }
+      if (it != dependencies.end()) {
+        file_result.dependencies = std::move(it->second);
+      }
+      finish_file(
+        *file.ctx,
+        store_pending(*file.ctx, *file.pending, std::move(file_result)));
+    };
+
+    if (result && files_to_store.size() == 1) {
+      // Any output is for this file.
+      const int exit_status = result->exit_status;
+      store(files_to_store[0], std::move(*result));
+      if (exit_status != 0 || other_files.empty()) {
+        return exit_status;
+      }
+      files_to_store.clear();
+    }
+
+    const auto finish_all_files = [&](const Failure& failure) {
+      for (const auto& file : files_to_store) {
+        finish_file(*file.ctx, tl::unexpected(failure));
+      }
+    };
+    if (!result) {
+      finish_all_files(result.error());
+      return std::nullopt;
+    }
+    if (result->exit_status != 0) {
+      LOG("Compiler gave exit status {}", result->exit_status);
+      finish_all_files(Statistic::compile_failed);
+      return result->exit_status;
+    }
+    if (!result->stdout_data.empty() || !result->stderr_data.empty()) {
+      LOG(
+        "Not storing results since it's unknown which file the output is for");
+      finish_all_files(Statistic::multiple_source_files);
+    } else {
+      for (auto& file : files_to_store) {
+        store(file, {});
+      }
+    }
+  }
+
+  if (!other_files.empty()) {
+    const auto result = compile(other_files, nullptr);
+    if (!result) {
+      return std::nullopt;
+    }
+    return result->exit_status;
+  }
+  return EXIT_SUCCESS;
+}
+
 static tl::expected<CompilationSuccess, Failure>
-do_cache_compilation(Context& ctx)
+do_cache_compilation(Context& ctx, std::optional<PendingCompilation>* pending)
 {
   if (ctx.config.disable()) {
     LOG("ccache is disabled");
@@ -3288,6 +3599,13 @@ do_cache_compilation(Context& ctx)
   }
 
   TRY_ASSIGN(auto processed_args, process_args(ctx));
+
+  if (pending
+      && !(ctx.config.direct_mode() && ctx.auto_depend_mode
+           && only_produces_object_file(ctx.args_info))) {
+    LOG("Can't cache this file when it's compiled together with other files");
+    return tl::unexpected(Statistic::multiple_source_files);
+  }
 
   // VS_UNICODE_OUTPUT prevents capturing stdout/stderr, as the output is sent
   // directly to Visual Studio.
@@ -3510,6 +3828,15 @@ do_cache_compilation(Context& ctx)
   if (ctx.config.read_only()) {
     LOG("Read-only mode; running real compiler");
     return tl::unexpected(Statistic::cache_miss);
+  }
+
+  if (pending) {
+    if (!manifest_key) {
+      // Direct mode was disabled since the source file contains e.g. __TIME__.
+      return tl::unexpected(Statistic::multiple_source_files);
+    }
+    pending->emplace(PendingCompilation{direct_hash, *manifest_key});
+    return CompilationSuccess{Statistic::none};
   }
 
   add_prefix(ctx, processed_args.compiler_args, ctx.config.prefix_command());

@@ -55,8 +55,8 @@ get_times(const std::string& path)
   REQUIRE(handle != INVALID_HANDLE_VALUE);
   DEFER(CloseHandle(handle));
   FILE_BASIC_INFO info;
-  REQUIRE(GetFileInformationByHandleEx(
-    handle, FileBasicInfo, &info, sizeof(info)));
+  REQUIRE(
+    GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info)));
   return info;
 }
 
@@ -67,8 +67,8 @@ set_times(const std::string& path, FILE_BASIC_INFO info)
     path.c_str(), GENERIC_WRITE, 7, nullptr, OPEN_EXISTING, 0, nullptr);
   REQUIRE(handle != INVALID_HANDLE_VALUE);
   DEFER(CloseHandle(handle));
-  REQUIRE(SetFileInformationByHandle(
-    handle, FileBasicInfo, &info, sizeof(info)));
+  REQUIRE(
+    SetFileInformationByHandle(handle, FileBasicInfo, &info, sizeof(info)));
 }
 
 // Unlike util::write_file, this keeps the file ID.

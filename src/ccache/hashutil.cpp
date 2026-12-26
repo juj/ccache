@@ -215,7 +215,7 @@ do_hash_file(const Context& ctx,
 #endif
 
   if (scan_source) {
-    if (const auto* scanned = ctx.source_file_scanner.find(util::pstr(path))) {
+    if (const auto* scanned = ctx.source_file_scanner->find(util::pstr(path))) {
       digest = scanned->digest;
       return scanned->scan_result;
     }

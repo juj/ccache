@@ -18,6 +18,7 @@
 
 #include "emcc.hpp"
 
+#include <ccache/compopt.hpp>
 #include <ccache/context.hpp>
 #include <ccache/execute.hpp>
 #include <ccache/hashutil.hpp>
@@ -34,6 +35,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <set>
+#include <variant>
 #include <vector>
 
 #ifndef _WIN32
@@ -170,10 +173,57 @@ get_config_value(std::string_view config, const std::string& key)
   return value;
 }
 
+// Records what is hashed, so that it can be hashed again without having to
+// collect it again when several files are compiled.
+class HashRecorder
+{
+public:
+  void
+  hash_delimiter(std::string_view type)
+  {
+    m_items.emplace_back(Delimiter{std::string(type)});
+  }
+
+  void
+  hash(std::string_view string)
+  {
+    m_items.emplace_back(std::string(string));
+  }
+
+  void
+  hash(int64_t value)
+  {
+    m_items.emplace_back(value);
+  }
+
+  void
+  replay(Hash& hash) const
+  {
+    for (const auto& item : m_items) {
+      if (const auto* delimiter = std::get_if<Delimiter>(&item)) {
+        hash.hash_delimiter(delimiter->type);
+      } else if (const auto* string = std::get_if<std::string>(&item)) {
+        hash.hash(*string);
+      } else {
+        hash.hash(std::get<int64_t>(item));
+      }
+    }
+  }
+
+private:
+  struct Delimiter
+  {
+    std::string type;
+  };
+  std::vector<std::variant<Delimiter, std::string, int64_t>> m_items;
+};
+
 // Hash the identity of the Python files of the directory. Listing a directory is
 // a lot faster than looking at its files one by one.
 tl::expected<void, Statistic>
-hash_source_files(const Context& ctx, Hash& hash, const fs::path& directory)
+hash_source_files(const Context& ctx,
+                  HashRecorder& hash,
+                  const fs::path& directory)
 {
   const bool use_mtime = ctx.config.compiler_check() == "mtime";
 
@@ -215,11 +265,13 @@ hash_source_files(const Context& ctx, Hash& hash, const fs::path& directory)
   });
   for (const auto& file : files) {
     hash.hash_delimiter("emcc_file");
-    hash.hash(file.path.filename());
+    hash.hash(util::pstr(file.path.filename()).str());
     if (use_mtime) {
       hash.hash(static_cast<int64_t>(file.size));
       hash.hash(file.mtime);
-    } else if (!hash_binary_file(ctx, hash, file.path)) {
+    } else if (const auto digest = hash_binary_file(ctx, file.path)) {
+      hash.hash(util::format_base16(*digest));
+    } else {
       return tl::unexpected(Statistic::compiler_check_failed);
     }
   }
@@ -227,6 +279,11 @@ hash_source_files(const Context& ctx, Hash& hash, const fs::path& directory)
 }
 
 } // namespace
+
+struct EmccToolchain
+{
+  HashRecorder recorder;
+};
 
 bool
 is_emcc_name(const fs::path& path)
@@ -269,6 +326,86 @@ extract_emcc_launcher(util::Args& args)
   }
   args.pop_front(i);
   return launcher;
+}
+
+std::optional<EmccBatch>
+split_emcc_batch(const util::Args& args)
+{
+  util::Args emcc_args = args;
+  util::Args launcher = extract_emcc_launcher(emcc_args);
+  if (launcher.empty()) {
+    return std::nullopt;
+  }
+  for (size_t i = 1; i < emcc_args.size(); ++i) {
+    if (emcc_args[i].starts_with('@')) {
+      const auto file_args = util::Args::from_response_file(
+        emcc_args[i].substr(1), util::Args::ResponseFileFormat::posix);
+      if (!file_args) {
+        return std::nullopt;
+      }
+      emcc_args.replace(i, *file_args);
+    }
+  }
+
+  EmccBatch batch;
+  batch.args = std::move(launcher);
+  batch.args.push_back(emcc_args[0]);
+  bool found_c_opt = false;
+  std::set<std::string> stems;
+
+  for (size_t i = 1; i < emcc_args.size(); ++i) {
+    const std::string& arg = emcc_args[i];
+    if (arg.empty()) {
+      return std::nullopt;
+    }
+    if (arg[0] == '-') {
+      // Options that change which files are read or written.
+      for (const std::string_view prefix : {"--save-temps",
+                                            "-E",
+                                            "-M",
+                                            "-S",
+                                            "-Wp,",
+                                            "-o",
+                                            "-save-temps",
+                                            "-x"}) {
+        if (arg.starts_with(prefix)) {
+          return std::nullopt;
+        }
+      }
+      if (arg == "-" || arg == "--" || arg == "-s") {
+        return std::nullopt;
+      }
+      found_c_opt |= arg == "-c";
+      batch.args.push_back(arg);
+      if (compopt_takes_arg(arg) && i + 1 < emcc_args.size()) {
+        ++i;
+        batch.args.push_back(emcc_args[i]);
+      }
+      continue;
+    }
+
+    const fs::path path(arg);
+    const std::string extension = util::pstr(path.extension());
+    if (extension != ".c" && extension != ".cc" && extension != ".cpp"
+        && extension != ".cxx" && extension != ".S") {
+      if (fs::exists(path)) {
+        return std::nullopt;
+      }
+      // The value of an unknown option, e.g. "-mthread-model single".
+      batch.args.push_back(arg);
+      continue;
+    }
+    if (!stems.insert(util::to_lowercase(util::pstr(path.stem()).str()))
+           .second) {
+      return std::nullopt;
+    }
+    batch.source_files.push_back(arg);
+  }
+
+  if (!found_c_opt || batch.source_files.size() < 2) {
+    return std::nullopt;
+  }
+  return batch;
 }
 
 std::optional<std::string>
@@ -420,8 +557,8 @@ is_cacheable_emcc_option(const util::Args& args, size_t i)
   return true;
 }
 
-tl::expected<void, Statistic>
-hash_emcc_toolchain(const Context& ctx, Hash& hash)
+static tl::expected<void, Statistic>
+do_hash_emcc_toolchain(const Context& ctx, HashRecorder& hash)
 {
   const auto& compiler_check = ctx.config.compiler_check();
 
@@ -435,7 +572,7 @@ hash_emcc_toolchain(const Context& ctx, Hash& hash)
 
   // The system headers are by default in the cache directory under the root.
   hash.hash_delimiter("emscripten_root");
-  hash.hash(root);
+  hash.hash(util::pstr(root).str());
 
   for (const auto& var : get_env_vars_to_hash()) {
     hash.hash_delimiter("emcc_env");
@@ -475,7 +612,7 @@ hash_emcc_toolchain(const Context& ctx, Hash& hash)
 
   const auto enable_header_cache = [&] {
     if (ctx.config.header_cache()) {
-      ctx.source_file_scanner.enable_persistent_cache(
+      ctx.source_file_scanner->enable_persistent_cache(
         ctx.config.temporary_dir(), system_directories);
     }
   };
@@ -524,15 +661,31 @@ hash_emcc_toolchain(const Context& ctx, Hash& hash)
       return tl::unexpected(Statistic::could_not_find_compiler);
     }
     hash.hash_delimiter("emcc_file");
-    hash.hash(file);
+    hash.hash(util::pstr(file).str());
     if (compiler_check == "mtime") {
       hash.hash(static_cast<int64_t>(entry.size()));
       hash.hash(util::nsec_tot(entry.mtime()));
-    } else if (!hash_binary_file(ctx, hash, file)) {
+    } else if (const auto digest = hash_binary_file(ctx, file)) {
+      hash.hash(util::format_base16(*digest));
+    } else {
       return tl::unexpected(Statistic::compiler_check_failed);
     }
   }
 
+  return {};
+}
+
+tl::expected<void, Statistic>
+hash_emcc_toolchain(const Context& ctx, Hash& hash)
+{
+  if (!ctx.emcc_toolchain) {
+    auto toolchain = std::make_shared<EmccToolchain>();
+    if (auto r = do_hash_emcc_toolchain(ctx, toolchain->recorder); !r) {
+      return r;
+    }
+    ctx.emcc_toolchain = std::move(toolchain);
+  }
+  ctx.emcc_toolchain->recorder.replay(hash);
   return {};
 }
 

@@ -403,7 +403,7 @@ Manifest::result_matches(
         paths.push_back(path);
       }
     }
-    ctx.source_file_scanner.scan(paths);
+    ctx.source_file_scanner->scan(paths);
   }
 
   for (uint32_t file_info_index : result.file_info_indexes) {

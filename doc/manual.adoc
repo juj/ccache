@@ -2078,8 +2078,12 @@ _<<The depend mode>>_ is used even if it is not enabled in the configuration, an
 it does not require `-MD` or `-MMD`. Set `CCACHE_NODEPEND` to turn it off.
 
 Only commands that compile a single file with `-c` or `-S` are cached. Linking is
-not. Note that system libraries are only cached if Emscripten compiles their files
-one by one, which it does if `EMCC_BATCH_BUILD=0` is set.
+not. Emscripten compiles most files of its system libraries with commands that have
+several source files, like `ccache python /path/to/emcc.py -c a.c b.c`. In that
+case ccache looks up each file, and runs Emscripten once for all files that are
+not in the cache. If that writes any warnings and there was more than one such
+file then the results are not cached, since it's unknown which file a warning is
+for.
 
 
 == Using ccache with other compiler wrappers

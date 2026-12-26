@@ -258,8 +258,8 @@ execute_noreturn(const char* const* argv,
                  util::Args::ResponseFileFormat response_file_format,
                  size_t launcher_length)
 {
-  auto exit_code = win32execute(
-    argv, {}, {}, temp_dir, response_file_format, launcher_length);
+  auto exit_code =
+    win32execute(argv, {}, {}, temp_dir, response_file_format, launcher_length);
   if (exit_code) {
     exit(*exit_code);
   }

@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 class Context;
 
@@ -50,6 +51,18 @@ bool is_emcc_name(const std::filesystem::path& path);
 // [args]". If `args` has that form, remove the part before emcc.py from it and
 // return that part. Otherwise return an empty list.
 util::Args extract_emcc_launcher(util::Args& args);
+
+struct EmccBatch
+{
+  // The complete command without the source files.
+  util::Args args;
+  std::vector<std::string> source_files;
+};
+
+// Emscripten compiles most files of its system libraries with commands like
+// "python emcc.py -c a.c b.c". If `args` is such a command, which can be split
+// into one command per source file, then return its parts.
+std::optional<EmccBatch> split_emcc_batch(const util::Args& args);
 
 // Return the value of `key` in the contents of an Emscripten configuration file,
 // which is written in Python. Only string literals are understood. Returns

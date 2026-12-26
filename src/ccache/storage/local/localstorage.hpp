@@ -96,6 +96,10 @@ public:
 
   // --- Statistics ---
 
+  // Take over the not yet written statistics of `other`, so that they are
+  // written together with those of this object.
+  void take_statistics_updates(LocalStorage& other);
+
   void increment_statistic(core::Statistic statistic, int64_t value = 1);
   void increment_statistics(const core::StatisticsCounters& statistics);
 
@@ -145,17 +149,18 @@ private:
   };
   std::vector<AddedRawFile> m_added_raw_files;
 
-  // A stored entry which isn't yet part of the statistics. This makes it
-  // possible to update statistics files fewer times, since `m_counter_updates`
-  // can be written together with it.
+  // Stored entries which aren't yet part of the statistics. This makes it
+  // possible to update each statistics file only once, and to write
+  // `m_counter_updates` at the same time.
   struct PendingEntry
   {
     Hash::Digest key;
     std::filesystem::path path;
+    std::vector<AddedRawFile> raw_files;
     int64_t files_change;
     int64_t size_change_kibibyte;
   };
-  std::optional<PendingEntry> m_pending_entry;
+  std::vector<PendingEntry> m_pending_entries;
 
   // Whether a level 1 directory that an entry was stored in is larger than its
   // share of the maximum cache size.
@@ -178,23 +183,16 @@ private:
   StatsFile get_stats_file(uint8_t l1_index, uint8_t l2_index) const;
 
   void move_to_wanted_cache_level(const core::StatisticsCounters& counters,
-                                  const Hash::Digest& key,
-                                  const std::filesystem::path& cache_file_path);
+                                  const PendingEntry& entry);
 
   void recount_level_1_dir(util::LongLivedLockFileManager& lock_manager,
                            uint8_t l1_index);
 
-  // Update statistics for `m_pending_entry`, if any, and also with
-  // `other_updates`.
-  void
-  finalize_pending_entry(const core::StatisticsCounters& other_updates = {});
+  // Update statistics for `m_pending_entries` and `m_counter_updates`.
+  void finalize_pending_entries();
 
   std::optional<core::StatisticsCounters> increment_files_and_size_counters(
-    uint8_t l1_index,
-    uint8_t l2_index,
-    int64_t files,
-    int64_t size_kibibyte,
-    const core::StatisticsCounters& other_updates = {});
+    uint8_t l1_index, uint8_t l2_index, int64_t files, int64_t size_kibibyte);
   std::optional<core::StatisticsCounters> increment_files_and_size_counters(
     const Hash::Digest& key, int64_t files, int64_t size_kibibyte);
 

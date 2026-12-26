@@ -22,12 +22,12 @@
 #include <ccache/config.hpp>
 #include <ccache/core/manifest.hpp>
 #include <ccache/hash.hpp>
+#include <ccache/sourcefilescanner.hpp>
 #include <ccache/storage/storage.hpp>
 #include <ccache/util/args.hpp>
 #include <ccache/util/bytes.hpp>
 #include <ccache/util/filestream.hpp>
 #include <ccache/util/noncopyable.hpp>
-#include <ccache/sourcefilescanner.hpp>
 #include <ccache/util/time.hpp>
 
 #ifdef INODE_CACHE_SUPPORTED
@@ -38,12 +38,17 @@
 
 #include <ctime>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 class SignalHandler;
+
+namespace compiler {
+struct EmccToolchain;
+}
 
 class Context : util::NonCopyable
 {
@@ -99,7 +104,12 @@ public:
 #endif
 
   // Hashes and metadata of included files.
-  mutable SourceFileScanner source_file_scanner;
+  std::shared_ptr<SourceFileScanner> source_file_scanner =
+    std::make_shared<SourceFileScanner>();
+
+  // The parts of the hash of an emcc command which don't depend on its
+  // arguments, so that they can be shared between compilations.
+  mutable std::shared_ptr<const compiler::EmccToolchain> emcc_toolchain;
 
   // Time of ccache invocation.
   util::TimePoint time_of_invocation;

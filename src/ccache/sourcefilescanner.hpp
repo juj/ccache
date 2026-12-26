@@ -32,8 +32,9 @@
 #include <vector>
 
 // Opening a file is slow on Windows, in particular when antivirus software is
-// active. This class therefore opens each source code file only once to get both
-// its content hash and its metadata, and does that for several files at a time.
+// active. This class therefore opens each source code file only once to get
+// both its content hash and its metadata, and does that for several files at a
+// time.
 //
 // It is only used on Windows. On other systems opening a file is cheap, and the
 // inode cache avoids most of the hashing.
@@ -57,9 +58,9 @@ public:
   // the directories that they are in, without opening the files, so the
   // directories should have files that are not normally edited, like system
   // headers.
-  void
-  enable_persistent_cache(const std::filesystem::path& cache_directory,
-                          const std::vector<std::filesystem::path>& directories);
+  void enable_persistent_cache(
+    const std::filesystem::path& cache_directory,
+    const std::vector<std::filesystem::path>& directories);
 
   // Scan the files that have not been scanned yet. Files that can't be scanned
   // for some reason are ignored.
