@@ -338,6 +338,8 @@ parse_compiler_type(const std::string& value)
     return CompilerType::clang;
   } else if (value == "clang-cl") {
     return CompilerType::clang_cl;
+  } else if (value == "emcc") {
+    return CompilerType::emcc;
   } else if (value == "gcc") {
     return CompilerType::gcc;
   } else if (value == "icl") {
@@ -622,6 +624,7 @@ compiler_type_to_string(CompilerType compiler_type)
     return "icx-cl";
 
     CASE(clang);
+    CASE(emcc);
     CASE(gcc);
     CASE(icl);
     CASE(icx);

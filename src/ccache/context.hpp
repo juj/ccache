@@ -67,6 +67,10 @@ public:
   // The original argument list.
   util::Args orig_args;
 
+  // Command (e.g. an interpreter) needed to run the compiler, which is a script,
+  // if any.
+  util::Args compiler_launcher;
+
   // Files included by the preprocessor and their hashes.
   std::unordered_map<std::string, Hash::Digest> included_files;
 
@@ -111,7 +115,8 @@ public:
   // `nullopt` if there is no such configuration.
   std::optional<mode_t> original_umask;
 
-  // Whether we have added "/showIncludes" ourselves since it's missing and
+  // Whether we ask the compiler for dependency information, with "/showIncludes"
+  // or with "-MD", even though it's not requested on the command line, since
   // depend mode is enabled.
   bool auto_depend_mode = false;
 

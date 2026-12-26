@@ -22,6 +22,7 @@
 #include <ccache/argprocessing.hpp>
 #include <ccache/argsinfo.hpp>
 #include <ccache/compiler/clang.hpp>
+#include <ccache/compiler/emcc.hpp>
 #include <ccache/compiler/msvc.hpp>
 #include <ccache/compopt.hpp>
 #include <ccache/context.hpp>
@@ -182,6 +183,8 @@ add_prefix(const Context& ctx,
            util::Args& args,
            const std::string& prefix_command)
 {
+  args.insert(0, ctx.compiler_launcher);
+
   if (prefix_command.empty()) {
     return;
   }
@@ -337,7 +340,9 @@ do_guess_compiler(const fs::path& path)
   }
 #endif
 
-  if (name.find("clang-cl") != std::string_view::npos) {
+  if (compiler::is_emcc_name(path)) {
+    return CompilerType::emcc;
+  } else if (name.find("clang-cl") != std::string_view::npos) {
     return CompilerType::clang_cl;
   } else if (name.find("clang") != std::string_view::npos) {
     return CompilerType::clang;
@@ -1385,6 +1390,16 @@ to_cache(Context& ctx,
     }
   }
 
+  if (ctx.auto_depend_mode
+      && ctx.config.compiler_type() == CompilerType::emcc) {
+    auto tmp_file = util::value_or_throw<core::Fatal>(
+      util::TemporaryFile::create(ctx.config.temporary_dir() / "deps", ".d"));
+    ctx.register_pending_tmp_file(tmp_file.path);
+    ctx.args_info.output_dep = tmp_file.path;
+    args.insert(ctx.compiler_launcher.size() + 1,
+                {"-MD", "-MF", util::pstr(tmp_file.path).str()});
+  }
+
   LOG("Running real compiler");
 
   tl::expected<DoExecuteResult, Failure> result;
@@ -1424,7 +1439,9 @@ to_cache(Context& ctx,
 
   if (ctx.config.depend_mode()) {
     ASSERT(depend_mode_hash);
-    if (ctx.args_info.generating_dependencies) {
+    if (ctx.args_info.generating_dependencies
+        || (ctx.auto_depend_mode
+            && ctx.config.compiler_type() == CompilerType::emcc)) {
       TRY_ASSIGN(result_key, result_key_from_depfile(ctx, *depend_mode_hash));
     } else if (ctx.args_info.generating_includes) {
       TRY_ASSIGN(
@@ -1802,6 +1819,10 @@ hash_common_info(const Context& ctx, const util::Args& args, Hash& hash)
   // differently depending on the real name.
   hash.hash_delimiter("cc_name");
   hash.hash(fs::path(args[0]).filename());
+
+  if (ctx.config.compiler_type() == CompilerType::emcc) {
+    TRY(compiler::hash_emcc_toolchain(ctx, hash));
+  }
 
   // Hash variables that may affect the compilation.
   const char* always_hash_env_vars[] = {
@@ -2941,6 +2962,20 @@ initialize(Context& ctx, const char* const* argv, bool invoked_as_masquerade)
     }
   }
 
+  if (!invoked_as_masquerade && ctx.config.compiler().empty()) {
+    ctx.compiler_launcher = compiler::extract_emcc_launcher(ctx.orig_args);
+    if (!ctx.compiler_launcher.empty()) {
+      std::string& interpreter = ctx.compiler_launcher[0];
+      const auto path = find_non_ccache_executable(ctx, interpreter, "");
+      if (path.empty()) {
+        throw core::Fatal(
+          FMT("Could not find \"{}\" in PATH", interpreter));
+      }
+      interpreter = path;
+      LOG("Compiler launcher: {}", ctx.compiler_launcher.to_string());
+    }
+  }
+
   find_compiler(ctx, &find_non_ccache_executable, invoked_as_masquerade);
 
   // Guess compiler after logging the config value in order to be able to
@@ -3053,6 +3088,7 @@ cache_compilation(int argc, const char* const* argv)
   std::optional<uint32_t> original_umask;
   fs::path saved_temp_dir;
   auto saved_response_file_format = util::Args::ResponseFileFormat::auto_guess;
+  size_t saved_launcher_length = 0;
 
   auto argv_parts = split_argv(argc, argv);
   if (argv_parts.compiler_and_args.empty()) {
@@ -3124,6 +3160,7 @@ cache_compilation(int argc, const char* const* argv)
 
       saved_temp_dir = ctx.config.temporary_dir();
       saved_response_file_format = ctx.config.response_file_format();
+      saved_launcher_length = ctx.compiler_launcher.size();
       saved_orig_args = std::move(ctx.orig_args);
       auto execv_argv = saved_orig_args.to_argv();
       LOG("Executing {}", util::format_argv_for_logging(execv_argv.data()));
@@ -3137,8 +3174,10 @@ cache_compilation(int argc, const char* const* argv)
       util::set_umask(*original_umask);
     }
     auto execv_argv = saved_orig_args.to_argv();
-    execute_noreturn(
-      execv_argv.data(), saved_temp_dir, saved_response_file_format);
+    execute_noreturn(execv_argv.data(),
+                     saved_temp_dir,
+                     saved_response_file_format,
+                     saved_launcher_length);
     throw core::Fatal(
       FMT("execute_noreturn of {} failed: {}", execv_argv[0], strerror(errno)));
   }
@@ -3164,7 +3203,17 @@ do_cache_compilation(Context& ctx)
   // calling ccache second time. For instance, if the real compiler is a wrapper
   // script that calls "ccache $compiler ..." we want that inner ccache call to
   // be disabled.
-  util::setenv("CCACHE_DISABLE", "1");
+  //
+  // emcc runs itself to build system libraries when needed. Those are separate
+  // compilations that should be cached too. This is only safe if Emscripten's own
+  // launcher is not used, since that is what calls ccache.
+  if (ctx.compiler_launcher.empty()) {
+    util::setenv("CCACHE_DISABLE", "1");
+  }
+
+  if (ctx.config.compiler_type() == CompilerType::emcc) {
+    TRY(compiler::prepare_emcc_compilation(ctx));
+  }
 
   TRY_ASSIGN(auto processed_args, process_args(ctx));
 
@@ -3192,7 +3241,7 @@ do_cache_compilation(Context& ctx)
 
   if (ctx.config.depend_mode()
       && !(ctx.args_info.generating_dependencies
-           || ctx.args_info.generating_includes)) {
+           || ctx.args_info.generating_includes || ctx.auto_depend_mode)) {
     LOG("Disabling depend mode");
     ctx.config.set_depend_mode(false);
   }

@@ -186,7 +186,8 @@ unsetenv(const std::string& name)
 #ifdef HAVE_UNSETENV
   ::unsetenv(name.c_str());
 #elif defined(_WIN32)
-  SetEnvironmentVariable(name.c_str(), NULL);
+  // Unlike SetEnvironmentVariable, this also updates what getenv returns.
+  _putenv_s(name.c_str(), "");
 #else
   putenv(strdup(name.c_str())); // Leak to environment.
 #endif

@@ -693,6 +693,9 @@ _<<Using ccache with other compiler wrappers>>_.
     Clang-based compiler.
 *clang-cl*::
     clang-cl.
+*emcc*::
+    Emscripten's compiler frontend, emcc or em++. See
+    _<<Caching Emscripten compilations>>_.
 *gcc*::
     GCC-based compiler.
 *icl*::
@@ -2041,6 +2044,33 @@ headers.
 
 An alternative to putting the main cache directory on NFS is to set up a
 <<config_remote_storage,remote storage>> file cache.
+
+
+== Caching Emscripten compilations
+
+Ccache can cache the results of Emscripten's compiler frontend, *emcc* and
+*em++*, which avoids running both Emscripten's Python code and Clang on a cache
+hit. The compiler can be called in these ways:
+
+* `ccache emcc -c file.c`
+* `ccache python /path/to/emcc.py -c file.c`, which is what Emscripten's own
+  launchers do if the environment variable `_EMCC_CCACHE` is set.
+
+Apart from the information that is hashed for all compilers, ccache hashes the
+following:
+
+* The identity (see <<config_compiler_check,*compiler_check*>>) of Emscripten's
+  Python source files and of the Clang executable.
+* The contents of Emscripten's configuration file.
+* All environment variables whose name starts with `EM_`, `EMCC_` or `EMMAKEN_`,
+  except for those known not to affect the output, like `EMCC_CORES`.
+
+_<<The depend mode>>_ is used even if it is not enabled in the configuration, and
+it does not require `-MD` or `-MMD`. Set `CCACHE_NODEPEND` to turn it off.
+
+Only commands that compile a single file with `-c` or `-S` are cached. Linking is
+not. Note that system libraries are only cached if Emscripten compiles their files
+one by one, which it does if `EMCC_BATCH_BUILD=0` is set.
 
 
 == Using ccache with other compiler wrappers

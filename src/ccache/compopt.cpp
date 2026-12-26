@@ -55,23 +55,53 @@ struct CompOpt
 constexpr CompOpt compopts[] = {
   {"--Werror",                TAKES_ARG | AFFECTS_COMP                               }, // nvcc
   {"--analyzer-output",       TOO_HARD                                               }, // Clang
+  {"--cache",                  TAKES_ARG                                              }, // emcc
+  {"--cflags",                 TOO_HARD                                               }, // emcc
+  {"--check",                  TOO_HARD                                               }, // emcc
+  {"--clear-cache",            TOO_HARD                                               }, // emcc
+  {"--clear-ports",            TOO_HARD                                               }, // emcc
+  {"--closure",                TAKES_ARG                                              }, // emcc
+  {"--closure-args",           TAKES_ARG                                              }, // emcc
   {"--compiler-bindir",       AFFECTS_CPP | TAKES_ARG                                }, // nvcc
   {"--compiler-options",      AFFECTS_CPP | TAKES_ARG                                }, // nvcc
+  {"--compiler-wrapper",       TAKES_ARG                                              }, // emcc
   {"--config",                TAKES_ARG                                              }, // Clang
   {"--em-config",             TAKES_ARG                                              }, // emcc
+  {"--embed-file",             TAKES_ARG                                              }, // emcc
+  {"--emit-minification-map",  TAKES_ARG                                              }, // emcc
+  {"--emit-tsd",               TAKES_ARG                                              }, // emcc
+  {"--exclude-file",           TAKES_ARG                                              }, // emcc
+  {"--extern-post-js",         TAKES_ARG                                              }, // emcc
+  {"--extern-pre-js",          TAKES_ARG                                              }, // emcc
   {"--gcc-toolchain=",        TAKES_CONCAT_ARG | TAKES_PATH                          }, // Clang
   {"--generate-dependencies", TOO_HARD                                               }, // nvcc (-M)
   {"--generate-nonsystem-dependencies", TOO_HARD                                     }, // nvcc (-MM)
   {"--include",               AFFECTS_CPP | TAKES_ARG | TAKES_CONCAT_ARG | TAKES_PATH},
+  {"--js-library",             TAKES_ARG                                              }, // emcc
+  {"--js-transform",           TAKES_ARG                                              }, // emcc
   {"--libdevice-directory",   AFFECTS_CPP | TAKES_ARG                                }, // nvcc
+  {"--minify",                 TAKES_ARG                                              }, // emcc
   {"--offload-compress",      AFFECTS_COMP                                           }, // Clang
+  {"--oformat",                TAKES_ARG                                              }, // emcc
   {"--output-directory",      AFFECTS_CPP | TAKES_ARG                                }, // nvcc
+  {"--output-eol",             TAKES_ARG                                              }, // emcc
+  {"--output_eol",             TAKES_ARG                                              }, // emcc
   {"--param",                 TAKES_ARG                                              },
+  {"--post-js",                TAKES_ARG                                              }, // emcc
+  {"--post-link",              TOO_HARD                                               }, // emcc
+  {"--pre-js",                 TAKES_ARG                                              }, // emcc
+  {"--preload-file",           TAKES_ARG                                              }, // emcc
+  {"--reproduce",              TAKES_ARG | TOO_HARD                                   }, // emcc
   {"--save-temps",            TOO_HARD                                               },
   {"--save-temps=cwd",        TOO_HARD                                               },
   {"--save-temps=obj",        TOO_HARD                                               },
   {"--serialize-diagnostics", TAKES_ARG | TAKES_PATH                                 },
+  {"--shell-file",             TAKES_ARG                                              }, // emcc
+  {"--show-ports",             TOO_HARD                                               }, // emcc
+  {"--source-map-base",        TAKES_ARG                                              }, // emcc
   {"--specs",                 TAKES_ARG                                              },
+  {"--use-port",               TAKES_ARG                                              }, // emcc
+  {"--valid-abspath",          TAKES_ARG                                              }, // emcc
   {"-A",                      TAKES_ARG                                              },
   {"-AI",                     TAKES_ARG | TAKES_CONCAT_ARG | TAKES_PATH              }, // msvc
   {"-B",                      TAKES_ARG | TAKES_CONCAT_ARG | TAKES_PATH              },

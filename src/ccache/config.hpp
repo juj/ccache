@@ -39,6 +39,7 @@ enum class CompilerType {
   auto_guess,
   clang,
   clang_cl,
+  emcc,
   gcc,
   icl,
   icx,
@@ -313,6 +314,7 @@ inline bool
 Config::is_compiler_group_clang() const
 {
   return m_compiler_type == CompilerType::clang
+         || m_compiler_type == CompilerType::emcc
 #ifndef _WIN32
          || m_compiler_type == CompilerType::icx
 #endif

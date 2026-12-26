@@ -376,64 +376,82 @@ Manifest::result_matches(
   std::unordered_map<std::string, FileStats>& stated_files,
   std::unordered_map<std::string, Hash::Digest>& hashed_files) const
 {
+  // Clang stores the mtime of the included files in the precompiled header, and
+  // will error out if that header is later used without rebuilding.
+  const bool check_pch_mtime =
+    (ctx.config.compiler_type() == CompilerType::clang
+     || ctx.config.compiler_type() == CompilerType::emcc
+     || ctx.config.compiler_type() == CompilerType::other)
+    && ctx.args_info.output_is_precompiled_header
+    && !ctx.args_info.fno_pch_timestamp;
+  const bool check_stat =
+    ctx.config.sloppiness().contains(core::Sloppy::file_stat_matches);
+#ifdef _WIN32
+  // Opening a file is slow on Windows, and usually all files match, so if the
+  // files are going to be read anyway then don't also open them to get the size.
+  const bool need_stat = check_pch_mtime || check_stat;
+#else
+  const bool need_stat = true;
+#endif
+
   for (uint32_t file_info_index : result.file_info_indexes) {
     const auto& fi = m_file_infos[file_info_index];
     const auto& path = m_files[fi.index];
 
-    auto stated_files_iter = stated_files.find(path);
-    if (stated_files_iter == stated_files.end()) {
-      util::DirEntry entry(path);
-      if (!entry) {
-        LOG("{} is mentioned in a manifest entry but can't be read ({})",
-            path,
-            strerror(entry.error_number()));
+    uint64_t size_hint = 0;
+
+    if (need_stat) {
+      auto stated_files_iter = stated_files.find(path);
+      if (stated_files_iter == stated_files.end()) {
+        util::DirEntry entry(path);
+        if (!entry) {
+          LOG("{} is mentioned in a manifest entry but can't be read ({})",
+              path,
+              strerror(entry.error_number()));
+          return false;
+        }
+        FileStats st;
+        st.size = entry.size();
+        st.mtime = entry.mtime();
+        st.ctime = entry.ctime();
+        stated_files_iter = stated_files.emplace(path, st).first;
+      }
+      const FileStats& fs = stated_files_iter->second;
+      size_hint = fs.size;
+
+      if (fs.size != fi.fsize) {
+        LOG("Mismatch for {}: size {} != {}", path, fs.size, fi.fsize);
         return false;
       }
-      FileStats st;
-      st.size = entry.size();
-      st.mtime = entry.mtime();
-      st.ctime = entry.ctime();
-      stated_files_iter = stated_files.emplace(path, st).first;
-    }
-    const FileStats& fs = stated_files_iter->second;
 
-    if (fs.size != fi.fsize) {
-      LOG("Mismatch for {}: size {} != {}", path, fs.size, fi.fsize);
-      return false;
-    }
+      if (check_pch_mtime && fi.mtime != fs.mtime) {
+        LOG("Precompiled header includes {}, which has a new mtime", path);
+        return false;
+      }
 
-    // Clang stores the mtime of the included files in the precompiled header,
-    // and will error out if that header is later used without rebuilding.
-    if ((ctx.config.compiler_type() == CompilerType::clang
-         || ctx.config.compiler_type() == CompilerType::other)
-        && ctx.args_info.output_is_precompiled_header
-        && !ctx.args_info.fno_pch_timestamp && fi.mtime != fs.mtime) {
-      LOG("Precompiled header includes {}, which has a new mtime", path);
-      return false;
-    }
-
-    if (ctx.config.sloppiness().contains(core::Sloppy::file_stat_matches)) {
-      if (!ctx.config.sloppiness().contains(
-            core::Sloppy::file_stat_matches_ctime)) {
-        if (fi.mtime == fs.mtime && fi.ctime == fs.ctime) {
-          LOG("mtime/ctime hit for {}", path);
-          continue;
+      if (check_stat) {
+        if (!ctx.config.sloppiness().contains(
+              core::Sloppy::file_stat_matches_ctime)) {
+          if (fi.mtime == fs.mtime && fi.ctime == fs.ctime) {
+            LOG("mtime/ctime hit for {}", path);
+            continue;
+          } else {
+            LOG("mtime/ctime miss for {}", path);
+          }
         } else {
-          LOG("mtime/ctime miss for {}", path);
-        }
-      } else {
-        if (fi.mtime == fs.mtime) {
-          LOG("mtime hit for {}", path);
-          continue;
-        } else {
-          LOG("mtime miss for {}", path);
+          if (fi.mtime == fs.mtime) {
+            LOG("mtime hit for {}", path);
+            continue;
+          } else {
+            LOG("mtime miss for {}", path);
+          }
         }
       }
     }
 
     auto hashed_files_iter = hashed_files.find(path);
     if (hashed_files_iter == hashed_files.end()) {
-      auto actual_digest = hash_source_code_file(ctx, path, fs.size);
+      auto actual_digest = hash_source_code_file(ctx, path, size_hint);
       if (!actual_digest) {
         LOG("Failed hashing {}", path);
         return false;

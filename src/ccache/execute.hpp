@@ -37,7 +37,8 @@ int execute(Context& ctx,
 
 void execute_noreturn(const char* const* argv,
                       const std::filesystem::path& temp_dir,
-                      util::Args::ResponseFileFormat response_file_format);
+                      util::Args::ResponseFileFormat response_file_format,
+                      size_t launcher_length);
 
 // Find an executable named `name` in `$PATH` that is not a ccache executable.
 // Exclude any executables that are links to `exclude_path`.

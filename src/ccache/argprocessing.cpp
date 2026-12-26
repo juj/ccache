@@ -19,6 +19,7 @@
 #include "argprocessing.hpp"
 
 #include <ccache/argsinfo.hpp>
+#include <ccache/compiler/emcc.hpp>
 #include <ccache/compopt.hpp>
 #include <ccache/context.hpp>
 #include <ccache/core/common.hpp>
@@ -800,6 +801,19 @@ process_option_arg(const Context& ctx,
   }
 
   // These are always too hard.
+  if (config.compiler_type() == CompilerType::emcc
+      && !compiler::is_cacheable_emcc_option(args, i)) {
+    LOG("Compiler option {} is unsupported", args[i]);
+    return Statistic::unsupported_compiler_option;
+  }
+
+  // -MMD leaves out the system headers, which in Emscripten's case are generated
+  // files that change more often than those of other compilers.
+  if (config.compiler_type() == CompilerType::emcc
+      && (arg == "-MMD" || arg.starts_with("-Wp,-MMD,"))) {
+    config.set_depend_mode(false);
+  }
+
   if (compopt_too_hard(arg) || arg.starts_with("-fdump-")
       || arg.starts_with("-MJ") || arg.starts_with("--config-system-dir=")
       || arg.starts_with("--config-user-dir=")) {
@@ -2344,7 +2358,8 @@ try {
       // filename.
       if (state.found_wp_md_or_mmd_opt && !args_info.output_obj.empty()
           && !state.found_md_or_mmd_opt) {
-        if (config.compiler_type() == CompilerType::clang) {
+        if (config.compiler_type() == CompilerType::clang
+            || config.compiler_type() == CompilerType::emcc) {
           // Clang does the sane thing: the dependency target is the output file
           // so that the dependency file actually makes sense.
         } else if (config.is_compiler_group_gcc()) {
@@ -2451,6 +2466,14 @@ try {
       ctx.auto_depend_mode = true;
       args_info.generating_includes = true;
       state.add_compiler_only_arg_no_hash("/showIncludes");
+    } else if (ctx.config.compiler_type() == CompilerType::emcc) {
+      // Running emcc as a preprocessor takes a significant part of the time of a
+      // compilation. -MD is added later if the compiler is run. Assembler
+      // files can't have dependencies that need preprocessing.
+      ctx.auto_depend_mode = ctx.config.direct_mode()
+                             && args_info.preprocess_input_file
+                             && !args_info.generating_dependencies
+                             && !args_info.output_is_precompiled_header;
     }
 #ifdef _WIN32
     else if (ctx.config.compiler_type() == CompilerType::nvcc) {

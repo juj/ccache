@@ -1,6 +1,7 @@
 set(
   sources
   clang.cpp
+  emcc.cpp
   msvc.cpp
 )
 
