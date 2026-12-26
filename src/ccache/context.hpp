@@ -27,6 +27,7 @@
 #include <ccache/util/bytes.hpp>
 #include <ccache/util/filestream.hpp>
 #include <ccache/util/noncopyable.hpp>
+#include <ccache/sourcefilescanner.hpp>
 #include <ccache/util/time.hpp>
 
 #ifdef INODE_CACHE_SUPPORTED
@@ -96,6 +97,9 @@ public:
   // InodeCache that caches source file hashes when enabled.
   mutable InodeCache inode_cache;
 #endif
+
+  // Hashes and metadata of included files.
+  mutable SourceFileScanner source_file_scanner;
 
   // Time of ccache invocation.
   util::TimePoint time_of_invocation;

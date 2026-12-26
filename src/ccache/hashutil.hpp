@@ -45,6 +45,9 @@ enum class SourceCodeScan {
 
 using SourceCodeScanResult = util::BitSet<SourceCodeScan>;
 
+// Search for source code patterns in `str`.
+SourceCodeScanResult check_for_source_code_patterns(std::string_view str);
+
 #ifdef HAVE_AVX2
 // Search for source code patterns in `str`, AVX2 version.
 SourceCodeScanResult check_for_source_code_patterns_avx2(std::string_view str);

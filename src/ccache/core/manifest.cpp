@@ -394,6 +394,18 @@ Manifest::result_matches(
   const bool need_stat = true;
 #endif
 
+  if (!need_stat) {
+    std::vector<std::string> paths;
+    paths.reserve(result.file_info_indexes.size());
+    for (uint32_t file_info_index : result.file_info_indexes) {
+      const auto& path = m_files[m_file_infos[file_info_index].index];
+      if (!hashed_files.contains(path)) {
+        paths.push_back(path);
+      }
+    }
+    ctx.source_file_scanner.scan(paths);
+  }
+
   for (uint32_t file_info_index : result.file_info_indexes) {
     const auto& fi = m_file_infos[file_info_index];
     const auto& path = m_files[fi.index];

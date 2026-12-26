@@ -11,6 +11,7 @@ set(
   hashutil.cpp
   language.cpp
   progressbar.cpp
+  sourcefilescanner.cpp
   version.cpp
 )
 

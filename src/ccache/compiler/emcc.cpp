@@ -457,16 +457,31 @@ hash_emcc_toolchain(const Context& ctx, Hash& hash)
     util::setenv("CFGDIR", util::pstr(config_path.parent_path()).str());
   }
 
-  for (const char* key : {"CACHE", "PORTS"}) {
-    const auto value = get_config_value(config, key);
+  // Directories with headers that are normally not edited.
+  std::vector<fs::path> system_directories;
+
+  for (const std::string_view key : {"CACHE", "PORTS"}) {
+    const auto value = get_config_value(config, std::string(key));
     if (!value) {
       return tl::unexpected(Statistic::compiler_check_failed);
     }
     hash.hash_delimiter(key);
     hash.hash(*value);
+    if (key == "CACHE") {
+      system_directories.push_back(value->empty() ? root / "cache"
+                                                  : fs::path(*value));
+    }
   }
 
+  const auto enable_header_cache = [&] {
+    if (ctx.config.header_cache()) {
+      ctx.source_file_scanner.enable_persistent_cache(
+        ctx.config.temporary_dir(), system_directories);
+    }
+  };
+
   if (compiler_check == "none" || compiler_check.starts_with("string:")) {
+    enable_header_cache();
     return {};
   }
 
@@ -481,6 +496,11 @@ hash_emcc_toolchain(const Context& ctx, Hash& hash)
   if (!llvm_root || !clang_version) {
     return tl::unexpected(Statistic::compiler_check_failed);
   }
+  if (!llvm_root->empty()) {
+    system_directories.push_back(fs::path(*llvm_root).parent_path() / "lib");
+  }
+  enable_header_cache();
+
   std::string clang_name = "clang";
   if (!clang_version->empty()) {
     clang_name += FMT("-{}", *clang_version);

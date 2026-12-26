@@ -914,6 +914,15 @@ might be incorrect.
     doesn't affect the result (and ccache doesn't know that), or when it does
     and you don't care. See also _<<Extra options>>_.
 
+[#config_header_cache]
+*header_cache* (*CCACHE_HEADERCACHE* or *CCACHE_NOHEADERCACHE*, see _<<Boolean values>>_ above)::
+
+    If true, ccache will remember the hashes of the compiler's own headers on
+    Windows, so that they don't have to be read for each compilation. The headers
+    are identified by the file ID, size and timestamps, including the change
+    time, that are found in listings of their directories. This is currently only
+    done for *emcc*. The default is true.
+
 [#config_inode_cache]
 *inode_cache* (*CCACHE_INODECACHE* or *CCACHE_NOINODECACHE*, see _<<Boolean values>>_ above)::
 

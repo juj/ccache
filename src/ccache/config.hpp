@@ -84,6 +84,7 @@ public:
   bool hash_dir() const;
   const std::string& ignore_headers_in_manifest() const;
   const std::string& ignore_options() const;
+  bool header_cache() const;
   bool inode_cache() const;
   bool keep_comments_cpp() const;
   const std::vector<std::filesystem::path>& libexec_dirs() const;
@@ -213,6 +214,7 @@ private:
   bool m_hash_dir = true;
   std::string m_ignore_headers_in_manifest;
   std::string m_ignore_options;
+  bool m_header_cache = true;
 #ifndef _WIN32
   bool m_inode_cache = true;
 #else
@@ -422,6 +424,12 @@ inline const std::string&
 Config::ignore_options() const
 {
   return m_ignore_options;
+}
+
+inline bool
+Config::header_cache() const
+{
+  return m_header_cache;
 }
 
 inline bool

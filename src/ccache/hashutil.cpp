@@ -190,20 +190,6 @@ check_for_source_code_patterns_scalar(std::string_view str,
   }
 }
 
-SourceCodeScanResult
-check_for_source_code_patterns(std::string_view str)
-{
-#ifdef HAVE_AVX2
-  if (util::cpu_supports_avx2()) {
-    return check_for_source_code_patterns_avx2(str);
-  }
-#endif
-
-  SourceCodeScanResult result;
-  check_for_source_code_patterns_scalar(str, 0, result);
-  return result;
-}
-
 std::optional<SourceCodeScanResult>
 do_hash_file(const Context& ctx,
              Hash::Digest& digest,
@@ -227,6 +213,13 @@ do_hash_file(const Context& ctx,
 #else
   (void)ctx;
 #endif
+
+  if (scan_source) {
+    if (const auto* scanned = ctx.source_file_scanner.find(util::pstr(path))) {
+      digest = scanned->digest;
+      return scanned->scan_result;
+    }
+  }
 
   Hash hash;
   SourceCodeScanResult result;
@@ -345,6 +338,18 @@ check_for_source_code_patterns_avx2(std::string_view str)
   return result;
 }
 #endif
+
+SourceCodeScanResult
+check_for_source_code_patterns(std::string_view str)
+{
+#ifdef HAVE_AVX2
+  if (util::cpu_supports_avx2()) {
+    return check_for_source_code_patterns_avx2(str);
+  }
+#endif
+
+  return check_for_source_code_patterns_scalar(str);
+}
 
 SourceCodeScanResult
 check_for_source_code_patterns_scalar(std::string_view str)

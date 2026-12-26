@@ -127,6 +127,7 @@ enum class ConfigItem : uint8_t {
   hash_dir,
   ignore_headers_in_manifest,
   ignore_options,
+  header_cache,
   inode_cache,
   keep_comments_cpp,
   libexec_dirs,
@@ -196,6 +197,7 @@ const std::unordered_map<std::string_view, ConfigKeyTableEntry>
     {"hash_dir",                   {C::hash_dir,                   DCP::allow}},
     {"ignore_headers_in_manifest", {C::ignore_headers_in_manifest, DCP::allow}},
     {"ignore_options",             {C::ignore_options,             DCP::allow}},
+    {"header_cache",               {C::header_cache,               DCP::allow}},
     {"inode_cache",                {C::inode_cache,                DCP::allow}},
     {"keep_comments_cpp",          {C::keep_comments_cpp,          DCP::allow}},
     {"libexec_dirs",               {C::libexec_dirs,               DCP::unsafe}},
@@ -252,6 +254,7 @@ const std::unordered_map<std::string_view, std::string_view>
     {"HASHDIR",              "hash_dir"                  },
     {"IGNOREHEADERS",        "ignore_headers_in_manifest"},
     {"IGNOREOPTIONS",        "ignore_options"            },
+    {"HEADERCACHE",          "header_cache"              },
     {"INODECACHE",           "inode_cache"               },
     {"LIBEXEC_DIRS",         "libexec_dirs"              },
     {"LOGFILE",              "log_file"                  },
@@ -1079,6 +1082,9 @@ Config::get_string_value(const std::string& key) const
   case ConfigItem::ignore_options:
     return m_ignore_options;
 
+  case ConfigItem::header_cache:
+    return format_bool(m_header_cache);
+
   case ConfigItem::inode_cache:
     return format_bool(m_inode_cache);
 
@@ -1364,6 +1370,10 @@ Config::set_item(const std::string_view& key,
 
   case ConfigItem::ignore_options:
     m_ignore_options = value;
+    break;
+
+  case ConfigItem::header_cache:
+    m_header_cache = parse_bool(value, env_var_key, negate);
     break;
 
   case ConfigItem::inode_cache:

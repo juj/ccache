@@ -676,6 +676,7 @@ TEST_CASE("Config::visit_items")
     "(test.conf) file_clone = true",
     "(test.conf) hard_link = true",
     "(test.conf) hash_dir = false",
+    "(default) header_cache = true",
     "(test.conf) ignore_headers_in_manifest = ihim",
     "(test.conf) ignore_options = -a=* -b",
     "(test.conf) inode_cache = false",

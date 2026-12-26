@@ -420,34 +420,37 @@ remember_include_file(Context& ctx,
     return {};
   }
 
+  // Only regular files have been scanned.
+  if (!ctx.source_file_scanner.find(path_str)) {
 #ifdef _WIN32
-  {
-    // stat fails on directories on win32.
-    DWORD attributes = GetFileAttributes(path_str.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES
-        && attributes & FILE_ATTRIBUTE_DIRECTORY) {
-      return {};
+    {
+      // stat fails on directories on win32.
+      DWORD attributes = GetFileAttributes(path_str.c_str());
+      if (attributes != INVALID_FILE_ATTRIBUTES
+          && attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        return {};
+      }
     }
-  }
 #endif
 
-  DirEntry dir_entry(path, DirEntry::LogOnError::yes);
-  if (!dir_entry.exists()) {
-    if (ctx.config.direct_mode()) {
-      LOG("Include file {} does not exist, disabling direct mode",
-          dir_entry.path());
-      ctx.config.set_direct_mode(false);
+    DirEntry dir_entry(path, DirEntry::LogOnError::yes);
+    if (!dir_entry.exists()) {
+      if (ctx.config.direct_mode()) {
+        LOG("Include file {} does not exist, disabling direct mode",
+            dir_entry.path());
+        ctx.config.set_direct_mode(false);
+      }
+      return {};
     }
-    return {};
-  }
-  if (dir_entry.is_directory()) {
-    // Ignore directory, typically $PWD.
-    return {};
-  }
-  if (!dir_entry.is_regular_file()) {
-    // Device, pipe, socket or other strange creature.
-    LOG("Non-regular include file {}", path);
-    return tl::unexpected(Statistic::bad_input_file);
+    if (dir_entry.is_directory()) {
+      // Ignore directory, typically $PWD.
+      return {};
+    }
+    if (!dir_entry.is_regular_file()) {
+      // Device, pipe, socket or other strange creature.
+      LOG("Non-regular include file {}", path);
+      return tl::unexpected(Statistic::bad_input_file);
+    }
   }
 
   if (!ctx.ignore_header_paths.empty()) {
@@ -517,6 +520,25 @@ remember_include_file(Context& ctx,
   ctx.included_files.emplace(util::pstr(path2), file_digest);
 
   return {};
+}
+
+// Hash include files in advance, which is faster than doing it one by one in
+// `remember_include_file`.
+static void
+scan_include_files(Context& ctx, const std::vector<fs::path>& paths)
+{
+  if (!ctx.config.direct_mode()
+      || ctx.config.sloppiness().contains(core::Sloppy::system_headers)) {
+    return;
+  }
+  std::vector<std::string> paths_to_scan;
+  paths_to_scan.reserve(paths.size());
+  for (const auto& path : paths) {
+    if (path != ctx.args_info.input_file && !is_precompiled_header(path)) {
+      paths_to_scan.push_back(util::pstr(path));
+    }
+  }
+  ctx.source_file_scanner.scan(paths_to_scan);
 }
 
 // Check and hash a precompiled header file if it's included and not being
@@ -826,6 +848,7 @@ result_key_from_depfile(Context& ctx, Hash& hash)
     return tl::unexpected(Statistic::bad_input_file);
   }
 
+  std::vector<fs::path> paths;
   bool seen_colon = false;
   for (std::string_view token : depfile::tokenize(*file_content)) {
     if (token.empty()) {
@@ -833,11 +856,14 @@ result_key_from_depfile(Context& ctx, Hash& hash)
       continue;
     }
     if (seen_colon) {
-      fs::path path = core::make_relative_path(ctx, token);
-      TRY(remember_include_file(ctx, path, hash, false, &hash));
+      paths.push_back(core::make_relative_path(ctx, token));
     } else if (token == ":") {
       seen_colon = true;
     }
+  }
+  scan_include_files(ctx, paths);
+  for (const auto& path : paths) {
+    TRY(remember_include_file(ctx, path, hash, false, &hash));
   }
 
   // Explicitly check the .gch/.pch/.pth file as it may not be mentioned in the
@@ -892,10 +918,14 @@ result_key_from_includes(Context& ctx, Hash& hash, std::string_view stdout_data)
   // storage key collisions when there are no included files.
   hash.hash_delimiter("result");
 
+  std::vector<fs::path> paths;
   for (std::string_view include :
        compiler::get_includes_from_msvc_show_includes(
          stdout_data, ctx.config.msvc_dep_prefix())) {
-    const fs::path path = core::make_relative_path(ctx, include);
+    paths.push_back(core::make_relative_path(ctx, include));
+  }
+  scan_include_files(ctx, paths);
+  for (const auto& path : paths) {
     TRY(remember_include_file(ctx, path, hash, false, &hash));
   }
 
@@ -924,6 +954,9 @@ do_execute(Context& ctx, util::Args& args, const bool capture_stdout = true)
     DEBUG_ASSERT(ctx.config.is_compiler_group_gcc());
     args.erase_last("-fdiagnostics-urls=always");
   }
+
+  // Files may be modified while the command runs.
+  ctx.source_file_scanner.clear();
 
   auto tmp_stdout = get_tmp_fd(ctx, "stdout", capture_stdout);
   auto tmp_stderr = get_tmp_fd(ctx, "stderr", true);
@@ -1029,6 +1062,16 @@ update_manifest(Context& ctx,
 
   const bool added = ctx.manifest.add_result(
     result_key, ctx.included_files, [&](const std::string& path) {
+      if (const auto* scanned = ctx.source_file_scanner.find(path)) {
+        const bool cache_time =
+          save_timestamp
+          && ctx.time_of_invocation > std::max(scanned->mtime, scanned->ctime);
+        return core::Manifest::FileStats{
+          scanned->size,
+          cache_time ? scanned->mtime : util::TimePoint(),
+          cache_time ? scanned->ctime : util::TimePoint(),
+        };
+      }
       DirEntry de(path, DirEntry::LogOnError::yes);
       bool cache_time =
         save_timestamp
@@ -1321,24 +1364,33 @@ source_file_is_too_new(const Context& ctx, const fs::path& path)
   // file reasonably close in time before the compilation.
   util::TimePoint deadline = ctx.time_of_invocation + 100ms;
 
-  DirEntry dir_entry(path);
+  util::TimePoint mtime;
+  util::TimePoint ctime;
+  if (const auto* scanned = ctx.source_file_scanner.find(util::pstr(path))) {
+    mtime = scanned->mtime;
+    ctime = scanned->ctime;
+  } else {
+    const DirEntry dir_entry(path);
+    mtime = dir_entry.mtime();
+    ctime = dir_entry.ctime();
+  }
 
-  if (!sloppy_mtime && dir_entry.mtime() >= deadline) {
+  if (!sloppy_mtime && mtime >= deadline) {
     LOG(
       "{} was modified near or after invocation (mtime {}, invocation time {})",
-      dir_entry.path(),
-      format_epoch_time(dir_entry.mtime()),
+      path,
+      format_epoch_time(mtime),
       format_epoch_time(ctx.time_of_invocation));
     return true;
   }
 
   // The same logic as above applies to the change time of the file.
-  if (!sloppy_ctime && dir_entry.ctime() >= deadline) {
+  if (!sloppy_ctime && ctime >= deadline) {
     LOG(
       "{} had status change near or after invocation (ctime {}, invocation"
       " time {})",
-      dir_entry.path(),
-      format_epoch_time(dir_entry.ctime()),
+      path,
+      format_epoch_time(ctime),
       format_epoch_time(ctx.time_of_invocation));
     return true;
   }
