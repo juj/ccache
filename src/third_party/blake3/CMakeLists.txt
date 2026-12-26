@@ -36,6 +36,11 @@ function(_add_blake3_source_if_enabled feature msvc_flags others_flags intrinsic
 
   # First check if it's possible to use the assembler variant for the feature.
   string(TOUPPER "have_asm_${feature}" have_feature)
+  if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    # The build directory may have been configured by an older version, which
+    # used the assembler variant also for msbuild.
+    unset(${have_feature} CACHE)
+  endif()
   if(NOT DEFINED "${have_feature}" AND CMAKE_SIZEOF_VOID_P EQUAL 8
       # Force intrinsic version for msbuild because of a bug in the CMake
       # generator or msbuild itself with masm flags.
