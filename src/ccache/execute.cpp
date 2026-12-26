@@ -39,7 +39,9 @@
 #include <ccache/util/temporaryfile.hpp>
 #include <ccache/util/wincompat.hpp>
 
+#include <array>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #ifndef _WIN32
@@ -75,8 +77,8 @@ namespace fs = util::filesystem;
 
 static std::optional<int>
 win32execute(const char* const* argv,
-             int fd_stdout,
-             int fd_stderr,
+             util::Fd&& fd_stdout,
+             util::Fd&& fd_stderr,
              const fs::path& temp_dir,
              util::Args::ResponseFileFormat response_file_format,
              size_t launcher_length)
@@ -161,9 +163,9 @@ win32execute(const char* const* argv,
   memset(&si, 0x00, sizeof(si));
 
   si.cb = sizeof(STARTUPINFO);
-  if (fd_stdout != -1) {
-    si.hStdOutput = (HANDLE)_get_osfhandle(fd_stdout);
-    si.hStdError = (HANDLE)_get_osfhandle(fd_stderr);
+  if (fd_stdout) {
+    si.hStdOutput = (HANDLE)_get_osfhandle(*fd_stdout);
+    si.hStdError = (HANDLE)_get_osfhandle(*fd_stderr);
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     si.dwFlags = STARTF_USESTDHANDLES;
     if (si.hStdOutput == INVALID_HANDLE_VALUE
@@ -218,10 +220,8 @@ win32execute(const char* const* argv,
                            nullptr,
                            &si,
                            &pi);
-  if (fd_stdout != -1) {
-    close(fd_stdout);
-    close(fd_stderr);
-  }
+  fd_stdout.close();
+  fd_stderr.close();
   if (ret == 0) {
     DWORD error = GetLastError();
     LOG(
@@ -259,7 +259,7 @@ execute_noreturn(const char* const* argv,
                  size_t launcher_length)
 {
   auto exit_code = win32execute(
-    argv, -1, -1, temp_dir, response_file_format, launcher_length);
+    argv, {}, {}, temp_dir, response_file_format, launcher_length);
   if (exit_code) {
     exit(*exit_code);
   }
@@ -272,12 +272,106 @@ execute(Context& ctx,
         util::Fd&& fd_err)
 {
   return win32execute(argv,
-                      fd_out.release(),
-                      fd_err.release(),
+                      std::move(fd_out),
+                      std::move(fd_err),
                       ctx.config.temporary_dir(),
                       ctx.config.response_file_format(),
                       ctx.compiler_launcher.size())
     .value_or(-1);
+}
+
+namespace {
+
+// Reads everything that is written to a pipe.
+class PipeReader : util::NonCopyable
+{
+public:
+  PipeReader()
+  {
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), nullptr, TRUE};
+    HANDLE write_handle;
+    if (!CreatePipe(&m_read_handle, &write_handle, &attributes, 64 * 1024)) {
+      throw core::Fatal(FMT("Failed to create pipe: {}",
+                            util::win32_error_message(GetLastError())));
+    }
+    SetHandleInformation(m_read_handle, HANDLE_FLAG_INHERIT, 0);
+    m_write_fd = util::Fd(
+      _open_osfhandle(reinterpret_cast<intptr_t>(write_handle), O_BINARY));
+    m_thread = std::thread([this] {
+      std::array<uint8_t, 16 * 1024> buffer;
+      DWORD size;
+      while (ReadFile(
+        m_read_handle, buffer.data(), DWORD(buffer.size()), &size, nullptr)) {
+        m_data.insert(m_data.end(), buffer.data(), size);
+      }
+    });
+  }
+
+  ~PipeReader()
+  {
+    m_write_fd.close();
+    join();
+    CloseHandle(m_read_handle);
+  }
+
+  util::Fd&&
+  release_write_fd()
+  {
+    return std::move(m_write_fd);
+  }
+
+  // Get the data after the writing process has exited.
+  util::Bytes&&
+  get_data()
+  {
+    m_write_fd.close(); // needed if the process could not be started
+    join();
+    return std::move(m_data);
+  }
+
+private:
+  HANDLE m_read_handle;
+  util::Fd m_write_fd;
+  util::Bytes m_data;
+  std::thread m_thread;
+
+  void
+  join()
+  {
+    if (!m_thread.joinable()) {
+      return;
+    }
+    // Normally the thread is done by now. If not then a still running child
+    // process of the process has inherited the pipe. Don't wait for that.
+    while (WaitForSingleObject(m_thread.native_handle(), 100) == WAIT_TIMEOUT) {
+      DWORD available = 0;
+      if (!PeekNamedPipe(
+            m_read_handle, nullptr, 0, nullptr, &available, nullptr)
+          || available == 0) {
+        CancelSynchronousIo(m_thread.native_handle());
+      }
+    }
+    m_thread.join();
+  }
+};
+
+} // namespace
+
+int
+execute(Context& ctx,
+        const char* const* argv,
+        util::Bytes& stdout_data,
+        util::Bytes& stderr_data)
+{
+  PipeReader stdout_reader;
+  PipeReader stderr_reader;
+  const int status = execute(ctx,
+                             argv,
+                             stdout_reader.release_write_fd(),
+                             stderr_reader.release_write_fd());
+  stdout_data = stdout_reader.get_data();
+  stderr_data = stderr_reader.get_data();
+  return status;
 }
 
 #else

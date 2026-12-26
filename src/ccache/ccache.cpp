@@ -958,6 +958,18 @@ do_execute(Context& ctx, util::Args& args, const bool capture_stdout = true)
   // Files may be modified while the command runs.
   ctx.source_file_scanner.clear();
 
+#ifdef _WIN32
+  // Use pipes instead of temporary files, whose creation and removal is slow.
+  // This isn't done for all compilers since some, like MSVC, may start server
+  // processes that keep the pipes open.
+  if (capture_stdout && ctx.config.compiler_type() == CompilerType::emcc) {
+    DoExecuteResult result;
+    result.exit_status = execute(
+      ctx, args.to_argv().data(), result.stdout_data, result.stderr_data);
+    return result;
+  }
+#endif
+
   auto tmp_stdout = get_tmp_fd(ctx, "stdout", capture_stdout);
   auto tmp_stderr = get_tmp_fd(ctx, "stderr", true);
 
@@ -1444,12 +1456,20 @@ to_cache(Context& ctx,
 
   if (ctx.auto_depend_mode
       && ctx.config.compiler_type() == CompilerType::emcc) {
-    auto tmp_file = util::value_or_throw<core::Fatal>(
-      util::TemporaryFile::create(ctx.config.temporary_dir() / "deps", ".d"));
-    ctx.register_pending_tmp_file(tmp_file.path);
-    ctx.args_info.output_dep = tmp_file.path;
+    // Let the compiler create the file, since creating it here as well would take
+    // additional time. The name is unique since process IDs are not reused that
+    // quickly.
+    core::ensure_dir_exists(ctx.config.temporary_dir());
+    const fs::path dep_path =
+      ctx.config.temporary_dir()
+      / FMT("deps{}{}.{}.d",
+            util::TemporaryFile::tmp_file_infix,
+            getpid(),
+            util::nsec_tot(ctx.time_of_invocation));
+    ctx.register_pending_tmp_file(dep_path);
+    ctx.args_info.output_dep = dep_path;
     args.insert(ctx.compiler_launcher.size() + 1,
-                {"-MD", "-MF", util::pstr(tmp_file.path).str()});
+                {"-MD", "-MF", util::pstr(dep_path).str()});
   }
 
   LOG("Running real compiler");

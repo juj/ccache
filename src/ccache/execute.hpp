@@ -19,6 +19,7 @@
 #pragma once
 
 #include <ccache/util/args.hpp>
+#include <ccache/util/bytes.hpp>
 #include <ccache/util/fd.hpp>
 
 #include <filesystem>
@@ -34,6 +35,14 @@ int execute(Context& ctx,
             const char* const* argv,
             util::Fd&& fd_out,
             util::Fd&& fd_err);
+
+#ifdef _WIN32
+// Like above, but get the output via pipes.
+int execute(Context& ctx,
+            const char* const* argv,
+            util::Bytes& stdout_data,
+            util::Bytes& stderr_data);
+#endif
 
 void execute_noreturn(const char* const* argv,
                       const std::filesystem::path& temp_dir,
