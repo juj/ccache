@@ -39,6 +39,9 @@ namespace util {
 // 2. Comments (start with #) and blank lines are skipped during continuation.
 // 3. Non-indented non-comment lines start new entries.
 // 4. Continuation lines are stripped and joined with single spaces.
+//
+// If the first entry is indented, "indented" above means indented more than the
+// first entry. emsdk creates such files.
 class ConfigReader
 {
 public:

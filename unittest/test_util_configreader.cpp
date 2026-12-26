@@ -37,11 +37,36 @@ TEST_SUITE("util::ConfigReader")
 
   TEST_CASE("indented key")
   {
-    ConfigReader reader(" key = value");
+    ConfigReader reader(
+      "    # comment\n    a = 1\n    b = 2\n      3\nc = 4\n    ");
+    auto a = reader.read_next_item();
+    REQUIRE(a);
+    REQUIRE(*a);
+    CHECK((*a)->line_number == 2);
+    CHECK((*a)->key == "a");
+    CHECK((*a)->value == "1");
+    auto b = reader.read_next_item();
+    REQUIRE(b);
+    REQUIRE(*b);
+    CHECK((*b)->key == "b");
+    CHECK((*b)->value == "2 3");
+    auto c = reader.read_next_item();
+    REQUIRE(c);
+    REQUIRE(*c);
+    CHECK((*c)->key == "c");
+    CHECK((*c)->value == "4");
+    auto end = reader.read_next_item();
+    REQUIRE(end);
+    CHECK(!*end);
+  }
+
+  TEST_CASE("indented key without equal sign")
+  {
+    ConfigReader reader("  a = 1\n  b\n");
     auto result = reader.read_next_item();
     REQUIRE(!result);
-    CHECK(result.error().line_number == 1);
-    CHECK(result.error().message == "indented key");
+    CHECK(result.error().line_number == 2);
+    CHECK(result.error().message == "missing equal sign");
   }
 
   TEST_CASE("read_next_item: simple key=value")

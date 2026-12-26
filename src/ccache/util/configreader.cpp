@@ -39,23 +39,28 @@ ConfigReader::ConfigReader(std::string_view config)
   : m_config(config),
     m_lines(split_into_views(config, "\n", Tokenizer::Mode::include_empty))
 {
+  // Indentation of the first key, and thereby of all keys
+  size_t key_indentation = 0;
+
   // First pass: find all keys
   for (size_t i = 0; i < m_lines.size(); ++i) {
     std::string_view line = m_lines[i];
 
     if (!is_comment_or_blank(line)) {
       // Non-comment, non-blank line found
-      if (!line.empty() && util::is_space(line[0])) {
-        // Indented non-comment line without a preceding key
-        if (m_items.empty()) {
-          m_error = Error{i + 1, "indented key"};
-          return;
-        }
-      } else {
+      size_t indentation = 0;
+      while (util::is_space(line[indentation])) {
+        ++indentation;
+      }
+      if (m_items.empty()) {
+        key_indentation = indentation;
+      }
+      if (indentation <= key_indentation) {
         // This should be a key=value line
+        line.remove_prefix(indentation);
         size_t eq_pos = line.find('=');
         if (eq_pos == std::string_view::npos) {
-          // Non-indented line without "=" is an error
+          // Key line without "=" is an error
           m_error = Error{i + 1, "missing equal sign"};
           return;
         }
