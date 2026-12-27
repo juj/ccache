@@ -21,6 +21,7 @@
 #include <ccache/compiler/emcc.hpp>
 #include <ccache/config.hpp>
 #include <ccache/context.hpp>
+#include <ccache/execute.hpp>
 #include <ccache/hash.hpp>
 #include <ccache/util/environment.hpp>
 #include <ccache/util/file.hpp>
@@ -52,6 +53,25 @@ TEST_CASE("compiler::is_emcc_name")
   CHECK(!compiler::is_emcc_name("emcc/clang"));
 #ifdef _WIN32
   CHECK(compiler::is_emcc_name("C:\\path\\to\\EMCC.EXE"));
+#endif
+}
+
+TEST_CASE("find_non_ccache_executable with a launcher given as a relative path")
+{
+  // EMSDK_PYTHON may be a relative path.
+  TestContext test_context;
+  Context ctx;
+  REQUIRE(fs::create_directories("sdk/python"));
+  REQUIRE(fs::create_directories("sdk/work"));
+  REQUIRE(util::write_file("sdk/python/python3", ""));
+  const fs::path expected = ctx.actual_cwd / "sdk/python/python3";
+  ctx.actual_cwd = ctx.actual_cwd / "sdk" / "work";
+
+  CHECK(fs::equivalent(find_non_ccache_executable(ctx, "../python/python3", ""),
+                       expected));
+#ifdef _WIN32
+  CHECK(fs::equivalent(
+    find_non_ccache_executable(ctx, "..\\python\\python3", ""), expected));
 #endif
 }
 

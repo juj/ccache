@@ -50,7 +50,9 @@ void execute_noreturn(const char* const* argv,
                       size_t launcher_length);
 
 // Find an executable named `name` in `$PATH` that is not a ccache executable.
-// Exclude any executables that are links to `exclude_path`.
+// Exclude any executables that are links to `exclude_path`. If `name` is a
+// relative path with a directory it is relative to the current directory
+// instead.
 std::string find_non_ccache_executable(const Context& ctx,
                                        const std::string& name,
                                        const std::string& exclude_path);

@@ -483,6 +483,10 @@ find_non_ccache_executable(const Context& ctx,
   if (fs::path(name).is_absolute()) {
     return name;
   }
+  if (util::is_full_path(name)) {
+    // Like in a shell, a relative path is not looked up in PATH.
+    return util::pstr(ctx.actual_cwd / name).str();
+  }
 
   auto path_list = util::split_path_list(ctx.config.path());
   if (path_list.empty()) {
